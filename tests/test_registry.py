@@ -54,6 +54,7 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
         domain.handler_update_lock = asyncio.Lock()
         domain.background_tasks = set()
         domain.watch_task = None
+        domain.records = SimpleNamespace(recover=AsyncMock())
         domain.sdk = _SDK()
         return domain
 

@@ -1,0 +1,3 @@
+[submodule "video"]
+	path = definitions/video
+	url = https://github.com/NomadAnget/atelier-pipeline-video.git

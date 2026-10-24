@@ -7,6 +7,9 @@ from atelier_sdk import AtelierDomain
 from .context import RunContext, report_progress
 from .discovery import discover
 from .execution import SerialExecutor
+from .execution_records import ExecutionRecords
+from .checkpoint_views import checkpoint_summaries
+from .framework.checkpoint import clear_checkpoint
 
 _ENGINE_PROBE_INTERVAL_SEC = 5
 _ENGINE_FAILURE_LIMIT = 4
@@ -20,6 +23,7 @@ class PipelineDomain:
         logging.getLogger(logger.ROOT).addHandler(self.sdk.attach_stdlib_logging())
         self.pipelines = discover()
         self.executor = SerialExecutor()
+        self.records = ExecutionRecords(self.sdk)
         self.cleaning = set()
         self.ready = False
         self.owner_epoch = None
@@ -55,7 +59,7 @@ class PipelineDomain:
             if msg.data['job_id'] in self.cleaning:raise ValueError('任务检查点正在清理')
             loop = asyncio.get_running_loop()
             return await self.executor.execute(name, run, msg, lambda item: RunContext(
-                self.sdk, item, loop, msg.data.get('attempt', 1)))
+                self.sdk, item, loop, msg.data.get('attempt', 1), self.owner_epoch))
         execute.__doc__ = run.__doc__
         self.pipeline_handlers[name] = execute
         return execute
@@ -300,8 +304,19 @@ class PipelineDomain:
         params = dict(msg.data.get('params') or {})
         return {'params': await asyncio.to_thread(fn, params) if fn else params}
 
-    def inspect(self, msg):
+    async def inspect(self, msg):
         """查询当前排队或运行的管线，按 job_id 可选过滤。"""
+        view = msg.data.get('view', 'executions')
+        if view in ('job', 'checkpoints', 'runs'):
+            job_id = msg.data['job_id']
+            result = {}
+            if view in ('job', 'runs'):
+                result['runs'] = [row['data'] for row in await self.records.rows(job_id=job_id)]
+            if view in ('job', 'checkpoints'):
+                result['checkpoints'] = await checkpoint_summaries(self.sdk, job_id, msg.data.get('step_name'))
+            return result
+        if view != 'executions':
+            raise ValueError('未知管线查询视图')
         return {'executions': [{'job_id': x.job_id, 'pipeline': x.pipeline,
                                 'status': x.status, 'cancel_requested': x.cancel.is_set()}
                                for x in self.executor.current.values()
@@ -315,18 +330,24 @@ class PipelineDomain:
         return {'cancel_requested': item is not None}
 
     async def cleanup(self,msg):
-        """task 删除任务时幂等清理本域检查点；运行中拒绝，保留媒体与审计。data: job_id。"""
-        if msg.source_domain!='task':raise PermissionError('仅 task 可清理任务检查点')
+        """任务删除或 scheduler 成功终态确认后幂等清理；保留媒体与执行审计。"""
+        success = msg.data.get('reason') == 'succeeded'
+        if msg.source_domain != ('scheduler' if success else 'task'):
+            raise PermissionError('检查点清理来源不合法')
+        execution_id = msg.data.get('execution_id') if success else None
+        if success and not isinstance(execution_id, str):
+            raise ValueError('成功确认必须带 execution_id')
         job_id=msg.data['job_id']
         if job_id in self.executor.current:raise ValueError('管线排队或运行中，不可清理检查点')
         if job_id in self.cleaning:raise ValueError('任务检查点正在清理')
         self.cleaning.add(job_id)
         try:
-            result=await self.sdk.storage_query_async(category='pipelines_job_checkpoints',
-                filter={'job_id':job_id},limit=10000)
-            if len(result['items'])>=10000:raise RuntimeError('检查点清理窗口已满')
-            for row in result['items']:await self.sdk.storage_delete_async(record_id=row['record_id'])
-            return {'deleted_checkpoints':len(result['items'])}
+            if success:
+                runs = await self.records.rows(job_id=job_id)
+                if not any(row['data'].get('execution_id') == execution_id and
+                           row['data']['status'] == 'succeeded' for row in runs):
+                    raise ValueError('成功清理缺少对应管线成功执行记录')
+            return await clear_checkpoint(self.sdk, job_id, execution_id=execution_id)
         finally:self.cleaning.discard(job_id)
 
     async def engine_progress(self,msg):
@@ -339,6 +360,7 @@ class PipelineDomain:
 
     async def boot(self):
         self.owner_epoch = await self._runtime_epoch()
+        await self.records.recover(self.owner_epoch)
         await self._apply_engine_state(None, None, set())
         self.ready = True
         self.watch_task = asyncio.create_task(self._engine_health_loop(), name='engine-health-watch')

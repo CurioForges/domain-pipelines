@@ -1,4 +1,4 @@
-"""所有管线共享执行槽；旧工作真正退出后才允许下一条执行。"""
+"""All pipeline types share one execution slot; release only after the worker exits."""
 import asyncio
 import threading
 from dataclasses import dataclass, field
@@ -31,6 +31,8 @@ class SerialExecutor:
         item = self.current.get(job_id)
         if item is not None and item.source != source:
             raise PermissionError('只能取消本来源域发起的管线')
+        if item is not None and item.status not in ('queued', 'running'):
+            return None
         if item is not None:
             item.cancel.set()
         return item
@@ -39,54 +41,78 @@ class SerialExecutor:
         if self.stopping:
             raise RuntimeError('管线域正在关闭')
         job_id = msg.data['job_id']
+        attempt = msg.data.get('attempt', 1)
         if not isinstance(job_id, str) or not job_id:
             raise ValueError('job_id 必须为非空字符串')
+        if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+            raise ValueError('attempt 必须为正整数')
         if job_id in self.current:
             raise ValueError('该任务已在管线域排队或执行')
-        item = Execution(job_id, msg.source_domain, name, msg.message_id,attempt=msg.data.get('attempt',1))
+        item = Execution(job_id, msg.source_domain, name, msg.message_id, attempt=attempt)
         self.current[job_id] = item
         context = None
-        terminal_state = 'failed'
+        outcome, error, result = 'failed', '', {}
+        admitted = False
+        finalization_attempted = False
         try:
             context = context_factory(item)
+            await context.admit()
+            admitted = True
             async with self.lock:
-                if item.cancel.is_set() or self.stopping:
-                    raise PipelineCancelled('管线在排队期间取消')
-                item.status = 'running'
-                work = asyncio.create_task(asyncio.to_thread(run, dict(msg.data), context))
                 try:
-                    result = await asyncio.shield(work)
+                    if item.cancel.is_set() or self.stopping:
+                        raise PipelineCancelled('管线在排队期间取消')
+                    await context.started()
+                    item.status = 'running'
+                    work = asyncio.create_task(asyncio.to_thread(run, dict(msg.data), context))
+                    try:
+                        result = await asyncio.shield(work)
+                    except asyncio.CancelledError:
+                        item.cancel.set()
+                        while not work.done():
+                            try:
+                                await asyncio.shield(work)
+                            except asyncio.CancelledError:
+                                continue
+                            except Exception:
+                                break
+                        if not work.cancelled():
+                            work.exception()
+                        raise
                     if item.cancel.is_set():
                         raise PipelineCancelled('管线已取消')
-                    terminal_state = 'completed'
-                    return result
+                    if not isinstance(result, dict):
+                        raise TypeError('管线结果必须为对象')
+                    outcome = 'succeeded'
+                except PipelineCancelled as exc:
+                    outcome, error, result = 'cancelled', str(exc), {}
                 except asyncio.CancelledError:
-                    item.cancel.set()
-                    while not work.done():
-                        try:
-                            await asyncio.shield(work)
-                        except asyncio.CancelledError:
-                            continue
-                        except Exception:
-                            break
-                    if not work.cancelled():
-                        work.exception()
+                    outcome, error, result = 'cancelled', '执行请求被取消', {}
                     raise
-        except PipelineCancelled:
-            terminal_state = 'cancelled'
-            raise
+                except Exception as exc:
+                    outcome = 'cancelled' if item.cancel.is_set() else 'failed'
+                    error, result = str(exc)[:2000], {}
+                finally:
+                    if admitted:
+                        item.status = outcome
+                        finalization_attempted = True
+                        await context.completed(outcome, result, error)
+            return {'job_id': job_id, 'attempt': attempt, 'execution_id': item.message_id,
+                    'outcome': outcome, 'error': error, 'result': result}
         except asyncio.CancelledError:
-            terminal_state = 'cancelled'
-            raise
-        except BaseException:
-            terminal_state = 'failed'
+            item.cancel.set()
+            outcome, error, result = 'cancelled', '执行请求被取消', {}
             raise
         finally:
             try:
-                if context is not None:
-                    context.finish(terminal_state)
+                if admitted and not finalization_attempted:
+                    await context.completed(outcome, result, error)
             finally:
-                self.current.pop(job_id, None)
+                try:
+                    if context is not None:
+                        context.finish('completed' if outcome == 'succeeded' else outcome)
+                finally:
+                    self.current.pop(job_id, None)
 
     def shutdown(self):
         self.stopping = True

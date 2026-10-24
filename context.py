@@ -1,10 +1,15 @@
 """管线域自己的运行上下文；传输、回执与结果释放由内核 SDK 提供。"""
 import asyncio
+import time
 from .execution import PipelineCancelled
 from .engine_values import EngineValues
+from .execution_records import ExecutionRecords
+from .framework.checkpoint import CheckpointStore
 
 
 async def report_progress(sdk,item,attempt,progress,message):
+    if item.cancel.is_set() or item.status != 'running' or item.attempt != attempt:
+        return {'data': {'ignored': True}}
     item.progress = float(progress)
     sdk.logger.progress(message,key=f'pipeline:{item.job_id}',frac=item.progress)
     return await sdk.request('task.progress','Volatile',data={'job_id':item.job_id,'attempt':attempt,
@@ -12,9 +17,33 @@ async def report_progress(sdk,item,attempt,progress,message):
 
 
 class RunContext:
-    def __init__(self, sdk, item, loop, attempt):
+    def __init__(self, sdk, item, loop, attempt, owner_epoch=None):
         self.sdk, self.item, self.loop, self.attempt = sdk, item, loop, attempt
         self.values = EngineValues()
+        self.owner_epoch = owner_epoch
+        self.records = ExecutionRecords(sdk)
+        self.checkpoints = CheckpointStore(sdk, item.job_id, self.wait,
+            pipeline_id=item.pipeline, execution_id=item.message_id)
+
+    async def _validate_dispatch(self):
+        latest = await self.sdk.storage_query_async(domain='scheduler', category='scheduler_jobs',
+            filter={'job_id': self.item.job_id}, limit=1)
+        if not latest['items']:
+            raise ValueError('拒绝陈旧执行请求：任务不存在')
+        job = latest['items'][0]['data']
+        if job['status'] != 'running' or (job.get('pipeline_params') or {}).get('attempt', 1) != self.attempt:
+            raise ValueError('拒绝陈旧执行请求：状态或 attempt 已变化')
+
+    async def admit(self):
+        await self._validate_dispatch()
+        await self.records.create(self.item, self.owner_epoch)
+
+    async def started(self):
+        await self._validate_dispatch()
+        await self.records.update(self.item, status='running', started_at=time.time())
+
+    async def completed(self, outcome, result, error):
+        await self.records.update(self.item, status=outcome, output=result, error=error, finished_at=time.time())
 
     def wait(self, coroutine, timeout=300):
         return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(timeout)

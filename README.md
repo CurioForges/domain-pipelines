@@ -11,3 +11,23 @@
 接收方通过 Durable `pipelines.consumer_ready` 请求重放；信封的 `source_domain` 决定回放目标。`pipelines.ping` 返回 `ready`、`owner_epoch` 与 `revision`。同一实例内只有声明变化才递增 revision，重放保持版本不变。
 
 引擎输入契约：`pipelines.engine_capability_snapshot` 接收 Durable `{owner_epoch, revision, capabilities}`，只允许 `engines` 来源。Pipeline 的最终声明仍由本域端到端步骤能力决定，不能只依据翻译引擎能力暴露选项。
+
+## 执行与检查点
+
+所有实际管线共用 `SerialExecutor`，直到真实 worker 退出才交接；步骤内部并发能力保留。
+通用 `framework.StepExecutor` 按具体管线原有序列运行 `PipelineStep`，使用本地步骤类源码和有效输入的 SHA-256 指纹。
+每 job_id 一条 `pipelines_job_checkpoints` 记录包含多个步骤；连续复用有效前缀，首次失效先持久截断后缀，再实际运行并保存。
+
+执行审计由本域 `pipelines_execution_runs` 保存；任务域保留既有入口。管线结果信封为
+`{job_id, attempt, execution_id, outcome, error, result}`，具体 runner 的业务输出放在 `result`。
+`inspect` 默认形状保持不变，可选 `view=job|runs|checkpoints` 返回本域组织的审计与有界检查点视图。
+
+`cleanup` 的默认删除请求只允许 task；`reason=succeeded` 只允许 scheduler，并核对 execution_id 与本域成功审计。
+scheduler 将 succeeded 与清理意图同次持久化后才确认清理；清理失败不改成功终态，只重试清理。失败和取消保留检查点。
+旧多行检查点先通过 Kernel 存储归档，再收拢成单记录；没有可信输入指纹的旧记录不直接复用。
+
+## 独立管线仓
+
+具体管线通过 `.gitmodules` 装配到 `definitions/<name>`，每条管线维护独立 GitHub 仓。
+注册规则、引擎能力过滤、动态注册/撤销及 owner_epoch/revision 快照契约保持原样。
+视频业务步骤以本地基线为准；通用框架不依赖某个具体视频步骤。
