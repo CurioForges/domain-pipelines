@@ -1,0 +1,4 @@
+# video 管线域依赖(pipelines/video 子模块自带;变体 pyproject 经 hatch-requirements-txt 聚合)。
+
+# 变化点检测:units/voice_segment.py 在有声段内用 KernelCPD(rbf)+MFCC 找类别切换点(官方实现)
+ruptures>=1.1.9

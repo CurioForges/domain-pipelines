@@ -1,0 +1,381 @@
+"""统一管线宿主：自动注册真实声明，全域串行执行。"""
+import asyncio
+import copy
+import importlib
+import logging
+from atelier_sdk import AtelierDomain
+from .context import RunContext, report_progress
+from .discovery import discover
+from .execution import SerialExecutor
+
+_ENGINE_PROBE_INTERVAL_SEC = 5
+_ENGINE_FAILURE_LIMIT = 4
+
+
+class PipelineDomain:
+    def __init__(self):
+        self.sdk = AtelierDomain(domain='pipelines')
+        from atelier_core.core import logger
+        logger.detach_console()
+        logging.getLogger(logger.ROOT).addHandler(self.sdk.attach_stdlib_logging())
+        self.pipelines = discover()
+        self.executor = SerialExecutor()
+        self.cleaning = set()
+        self.ready = False
+        self.owner_epoch = None
+        self.revision = 0
+        self.registry = None
+        self.engine_owner_epoch = None
+        self.engine_revision = 0
+        self.engine_capabilities = None
+        self.engine_handlers = set()
+        self.active_pipeline_handlers = set()
+        self.registered_pipeline_handlers = set()
+        self.pipeline_handlers = {}
+        self.handler_update_lock = asyncio.Lock()
+        self.watch_task = None
+        self.background_tasks = set()
+        for name in ('ping', 'describe', 'consumer_ready', 'engine_capability_snapshot',
+                     'inspect', 'cancel', 'validate','engine_progress','cleanup'):
+            self.sdk.handler(name)(getattr(self, name))
+        for name, (_, run) in self.pipelines.items():
+            self.register(name, run)
+            setup=getattr(importlib.import_module(run.__module__),'register_handlers',None)
+            if setup is not None:setup(self.sdk)
+        self.static_handler_names = tuple(getattr(self.sdk, '_handlers', {}).keys())
+
+    def register(self, name, run):
+        async def execute(msg):
+            if msg.source_domain != 'task':
+                raise PermissionError('仅 task 可派发管线')
+            if not self.ready:
+                raise RuntimeError('管线域未就绪')
+            if name not in self.registered_pipeline_handlers:
+                raise RuntimeError(f'管线处理器不可用: {name}')
+            if msg.data['job_id'] in self.cleaning:raise ValueError('任务检查点正在清理')
+            loop = asyncio.get_running_loop()
+            return await self.executor.execute(name, run, msg, lambda item: RunContext(
+                self.sdk, item, loop, msg.data.get('attempt', 1)))
+        execute.__doc__ = run.__doc__
+        self.pipeline_handlers[name] = execute
+        return execute
+
+    def ping(self, msg):
+        """查询管线域自身状态；不代表模型已加载或推理验收通过。"""
+        return {'ready': self.ready, 'domain': 'pipelines', 'concurrency': 1,
+                'owner_epoch': self.owner_epoch, 'revision': self.revision,
+                'pipeline_count': len(self.registered_pipeline_handlers),
+                'available_pipelines': sorted(self.registered_pipeline_handlers)}
+
+    @staticmethod
+    def _epoch_number(value, field):
+        if not isinstance(value, str) or not value.isdigit() or int(value) < 1:
+            raise ValueError(f'{field} 必须是正整数 Runtime instance_id 字符串')
+        return int(value)
+
+    async def _runtime_epoch(self):
+        info = await self.sdk.runtime.get_domain('pipelines', timeout=5)
+        if not info or info.get('status') != 'Active':
+            raise RuntimeError('Kernel Runtime 未确认 pipelines 域 Active')
+        return str(self._epoch_number(str(info.get('instance_id')), 'instance_id'))
+
+    async def _active_engine_epoch(self):
+        info = await self.sdk.runtime.get_domain('engines', timeout=5)
+        if not info or info.get('status') != 'Active':
+            return None
+        return str(self._epoch_number(str(info.get('instance_id')), 'engine instance_id'))
+
+    def _effective_registry(self):
+        capabilities = self.engine_capabilities or {}
+        available_languages = set(capabilities.get('translation_target_languages', []))
+        available_handlers = set(self.engine_handlers)
+        result = []
+        for name, (declaration, _) in self.pipelines.items():
+            required = set(declaration.get('required_engines', ()))
+            if not required.issubset(available_handlers):
+                continue
+            item = copy.deepcopy(declaration)
+            item.pop('required_engines', None)
+            missing_required_option = False
+            for field in item.get('create_spec', []):
+                if field.get('name') == 'target_lang' and isinstance(field.get('options'), list):
+                    field['options'] = [option for option in field['options']
+                                        if isinstance(option, dict) and option.get('value') in available_languages]
+                    if not field['options']:
+                        missing_required_option = True
+            if missing_required_option:
+                continue
+            item['target'] = f'pipelines.{name}'
+            result.append(item)
+        return result
+
+    def _refresh_registry(self):
+        registry = self._effective_registry()
+        if self.registry is None:
+            self.revision = 1
+            changed = True
+        elif registry != self.registry:
+            self.revision += 1
+            changed = True
+        else:
+            changed = False
+        self.registry = registry
+        self.active_pipeline_handlers = {item['id'] for item in registry}
+        return changed
+
+    def _engine_snapshot_result(self, data):
+        if not isinstance(data, dict):
+            raise ValueError('engine capability snapshot 必须为对象')
+        owner_epoch = data.get('owner_epoch')
+        epoch = self._epoch_number(owner_epoch, 'owner_epoch')
+        revision = data.get('revision')
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+            raise ValueError('engine capability revision 必须为正整数')
+        capabilities = data.get('capabilities')
+        languages = capabilities.get('translation_target_languages') if isinstance(capabilities, dict) else None
+        if not isinstance(languages, list) or not all(isinstance(item, str) and item for item in languages):
+            raise ValueError('translation_target_languages 必须是字符串数组')
+        if len(set(languages)) != len(languages):
+            raise ValueError('translation_target_languages 不得重复')
+        current_epoch = self._epoch_number(self.engine_owner_epoch, 'cached owner_epoch') if self.engine_owner_epoch else 0
+        if epoch < current_epoch or (epoch == current_epoch and revision < self.engine_revision):
+            return {'accepted': False, 'stale': True}
+        normalized = {'translation_target_languages': sorted(languages)}
+        if epoch == current_epoch and revision == self.engine_revision:
+            if normalized != self.engine_capabilities:
+                raise ValueError('同一 engine owner_epoch/revision 不得对应不同能力')
+            return {'accepted': True, 'unchanged': True}
+        self.engine_owner_epoch = owner_epoch
+        self.engine_revision = revision
+        self.engine_capabilities = normalized
+        return {'accepted': True, 'unchanged': False}
+
+    async def _query_engine_handlers(self):
+        result = await self.sdk.query_handlers_async(domain='engines', timeout=5)
+        routes = result.get('routes', []) if isinstance(result, dict) else []
+        return {route.split('.', 1)[1] for route in routes
+                if isinstance(route, str) and route.startswith('engines.') and '.' in route}
+
+    async def _replace_pipeline_routes(self, desired):
+        desired = set(desired)
+        if desired == self.registered_pipeline_handlers:
+            return False
+        async with self.handler_update_lock:
+            previous = set(self.registered_pipeline_handlers)
+            if desired == previous:
+                return False
+            for name in desired:
+                self.sdk.handler(name)(self.pipeline_handlers[name])
+            descriptions = getattr(self.sdk, '_handler_docs', {})
+            await self.sdk.request('kernel.registry', 'UnregisterHandlers',
+                                   params={}, data={}, timeout=10)
+            handler_names = sorted(set(self.static_handler_names) | desired)
+            self.registered_pipeline_handlers = desired
+            try:
+                await self.sdk.request(
+                    'kernel.registry', 'RegisterHandlers',
+                    params={'handlers': handler_names,
+                            'descriptions': {name: descriptions.get(name, '')
+                                             for name in handler_names}},
+                    data={}, timeout=10,
+                )
+            except Exception:
+                self.registered_pipeline_handlers = previous
+                restore_names = sorted(set(self.static_handler_names) | previous)
+                await self.sdk.request(
+                    'kernel.registry', 'RegisterHandlers',
+                    params={'handlers': restore_names,
+                            'descriptions': {name: descriptions.get(name, '')
+                                             for name in restore_names}},
+                    data={}, timeout=10,
+                )
+                raise
+            for name in previous - desired:
+                self.sdk._handlers.pop(name, None)
+                self.sdk._handler_docs.pop(name, None)
+            return True
+
+    async def _apply_engine_state(self, owner_epoch, capabilities, handlers):
+        self.engine_owner_epoch = owner_epoch
+        self.engine_capabilities = capabilities
+        self.engine_handlers = set(handlers)
+        changed = self._refresh_registry()
+        routes_changed = await self._replace_pipeline_routes(self.active_pipeline_handlers)
+        if self.ready and (changed or routes_changed):
+            self._schedule_registry_push('pipeline-registry-capability-update')
+        return changed or routes_changed
+
+    async def _refresh_engine_state(self):
+        runtime_epoch = await self._active_engine_epoch()
+        if runtime_epoch is None:
+            await self._apply_engine_state(None, None, set())
+            return False
+        ping = (await self.sdk.request('engines.ping', 'Ephemeral', timeout=5))['data']
+        if not ping.get('ready') or ping.get('owner_epoch') != runtime_epoch:
+            await self._apply_engine_state(None, None, set())
+            return False
+        epoch = self._epoch_number(ping.get('owner_epoch'), 'engine ping owner_epoch')
+        revision = ping.get('revision')
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+            raise ValueError('engine ping revision 无效')
+        snapshot_matches = (self.engine_owner_epoch == runtime_epoch
+                            and self.engine_revision == revision
+                            and self.engine_capabilities is not None)
+        if not snapshot_matches:
+            await self.sdk.request('engines.consumer_ready', 'Durable',
+                                   data={'consumer_epoch': self.owner_epoch}, timeout=15)
+            snapshot_matches = (self.engine_owner_epoch == runtime_epoch
+                                and self.engine_revision == revision
+                                and self.engine_capabilities is not None)
+        if not snapshot_matches:
+            await self._apply_engine_state(None, None, set())
+            return False
+        handlers = await self._query_engine_handlers()
+        return await self._apply_engine_state(runtime_epoch, self.engine_capabilities, handlers)
+
+    async def engine_capability_snapshot(self, msg):
+        """接收 engines 的 Durable 能力完整快照，并重算本域端到端管线声明。"""
+        if msg.source_domain != 'engines':
+            raise PermissionError('引擎能力快照只能来自 engines')
+        # Pipe identity authenticates the domain name; verify the current process
+        # generation as well before accepting a delayed capability declaration.
+        active_epoch = await self._active_engine_epoch()
+        if active_epoch is None or msg.data.get('owner_epoch') != active_epoch:
+            return {'accepted': False, 'stale': True}
+        handlers = await self._query_engine_handlers()
+        if await self._active_engine_epoch() != active_epoch:
+            return {'accepted': False, 'stale': True}
+        result = self._engine_snapshot_result(msg.data)
+        if result.get('accepted') and not result.get('stale'):
+            await self._apply_engine_state(
+                self.engine_owner_epoch, self.engine_capabilities, handlers)
+        return {key: value for key, value in result.items() if key != 'registry_changed'}
+
+    def _schedule_registry_push(self, name):
+        task = asyncio.create_task(self._push_registry_to_available(), name=name)
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+        return task
+
+    async def _push_snapshot(self, target_domain):
+        if self.registry is None or self.owner_epoch is None:
+            raise RuntimeError('管线声明尚未初始化')
+        return (await self.sdk.request(
+            f'{target_domain}.pipeline_registry_update', 'Durable',
+            data={'owner_epoch': self.owner_epoch, 'revision': self.revision,
+                  'pipelines': copy.deepcopy(self.registry)}, timeout=10,
+        ))['data']
+
+    async def _push_registry_to_available(self):
+        for domain in ('task', 'scheduler', 'web', 'daemons'):
+            try:
+                await self._push_snapshot(domain)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self.sdk.logger.debug('管线声明推送暂不可达 target=%s err=%s', domain, error,
+                                      layer='PIPELINES', component='Registry')
+
+    async def consumer_ready(self, msg):
+        """固定消费域完成启动或恢复后，请求重放当前完整管线声明。"""
+        if msg.source_domain not in ('task', 'scheduler', 'web', 'daemons'):
+            raise PermissionError('consumer_ready 只允许固定管线消费者')
+        consumer_epoch = msg.data.get('consumer_epoch')
+        self._epoch_number(consumer_epoch, 'consumer_epoch')
+        if not self.ready:
+            raise RuntimeError('管线声明尚未就绪')
+        return await self._push_snapshot(msg.source_domain)
+
+    def describe(self, msg):
+        """仅供诊断读取当前完整管线声明；消费者使用 Durable owner push。"""
+        if self.registry is None:
+            return {'pipelines': []}
+        return {'pipelines': copy.deepcopy(self.registry)}
+
+    async def validate(self, msg):
+        """使用本域实际管线的参数规则进行规范化，不在 SDK 中增加业务门槛。"""
+        _, run = self.pipelines[msg.data['pipeline']]
+        module = importlib.import_module(run.__module__)
+        fn = getattr(module, 'validate_params', None)
+        params = dict(msg.data.get('params') or {})
+        return {'params': await asyncio.to_thread(fn, params) if fn else params}
+
+    def inspect(self, msg):
+        """查询当前排队或运行的管线，按 job_id 可选过滤。"""
+        return {'executions': [{'job_id': x.job_id, 'pipeline': x.pipeline,
+                                'status': x.status, 'cancel_requested': x.cancel.is_set()}
+                               for x in self.executor.current.values()
+                               if msg.data.get('job_id') in (None, x.job_id)]}
+
+    async def cancel(self, msg):
+        """请求取消本来源域发起的管线，并取消其正在等待的引擎调用。"""
+        item = self.executor.cancel(msg.data['job_id'], msg.source_domain)
+        if item is not None and item.engine_message_id:
+            await self.sdk.request('engines.cancel', 'Durable', data={'call_id': item.engine_message_id})
+        return {'cancel_requested': item is not None}
+
+    async def cleanup(self,msg):
+        """task 删除任务时幂等清理本域检查点；运行中拒绝，保留媒体与审计。data: job_id。"""
+        if msg.source_domain!='task':raise PermissionError('仅 task 可清理任务检查点')
+        job_id=msg.data['job_id']
+        if job_id in self.executor.current:raise ValueError('管线排队或运行中，不可清理检查点')
+        if job_id in self.cleaning:raise ValueError('任务检查点正在清理')
+        self.cleaning.add(job_id)
+        try:
+            result=await self.sdk.storage_query_async(category='pipelines_job_checkpoints',
+                filter={'job_id':job_id},limit=10000)
+            if len(result['items'])>=10000:raise RuntimeError('检查点清理窗口已满')
+            for row in result['items']:await self.sdk.storage_delete_async(record_id=row['record_id'])
+            return {'deleted_checkpoints':len(result['items'])}
+        finally:self.cleaning.discard(job_id)
+
+    async def engine_progress(self,msg):
+        """接收 engines 当前调用的逐项进度；按内核 message_id 与 attempt 拒绝迟到消息。"""
+        if msg.source_domain!='engines':raise PermissionError('进度只能来自 engines')
+        item=self.executor.current.get(msg.data['job_id'])
+        if item is None or item.engine_message_id!=msg.data['message_id'] or item.attempt!=msg.data['attempt']:
+            return {'ignored':True}
+        return (await report_progress(self.sdk,item,item.attempt,msg.data['fraction'],msg.data['message']))['data']
+
+    async def boot(self):
+        self.owner_epoch = await self._runtime_epoch()
+        await self._apply_engine_state(None, None, set())
+        self.ready = True
+        self.watch_task = asyncio.create_task(self._engine_health_loop(), name='engine-health-watch')
+        self._schedule_registry_push('pipeline-registry-initial-push')
+
+    async def _engine_health_loop(self):
+        misses = 0
+        while True:
+            try:
+                await self._refresh_engine_state()
+                misses = 0
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                misses += 1
+                if misses >= _ENGINE_FAILURE_LIMIT:
+                    await self._apply_engine_state(None, None, set())
+                    self.sdk.logger.warning('engines 连续探测失败，撤销依赖引擎的管线处理器: %s', error,
+                                            layer='PIPELINES', component='Registry')
+            await asyncio.sleep(_ENGINE_PROBE_INTERVAL_SEC)
+
+    async def close(self):
+        for task in list(self.background_tasks):
+            task.cancel()
+        if self.background_tasks:
+            await asyncio.gather(*self.background_tasks,return_exceptions=True)
+        if self.watch_task is not None:
+            self.watch_task.cancel()
+            await asyncio.gather(self.watch_task,return_exceptions=True)
+        self.executor.shutdown()
+        for item in list(self.executor.current.values()):
+            if item.engine_message_id:
+                await self.sdk.request('engines.cancel', 'Durable', data={'call_id': item.engine_message_id})
+
+    async def serve(self):
+        await self.sdk.run_async(on_start=self.boot, on_close=self.close)
+
+
+async def main():
+    await PipelineDomain().serve()

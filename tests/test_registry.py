@@ -1,0 +1,154 @@
+import unittest
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+from domains.pipelines.domain import PipelineDomain
+
+
+def _pipeline(options=None):
+    field = {'name': 'target_lang', 'options': options or [
+        {'value': 'zh', 'label': '简体中文'}, {'value': 'en', 'label': 'English'}]}
+    return {'id': 'video_translate', 'create_spec': [field], 'required_engines':['TranslationEngine'], 'dedup_by_video_url': True}
+
+
+class _SDK:
+    def __init__(self):
+        self.calls = []
+        self._handlers = {'ping': lambda msg: None}
+        self._handler_docs = {}
+        self.runtime = SimpleNamespace(get_domain=AsyncMock(return_value={'status':'Active','instance_id':3}))
+        self.logger = SimpleNamespace(warning=Mock(), debug=Mock())
+
+    def handler(self,name):
+        def register(fn):
+            self._handlers[name]=fn
+            self._handler_docs[name]=fn.__doc__ or ''
+            return fn
+        return register
+
+    async def query_handlers_async(self, **kwargs):
+        return {'routes':['engines.TranslationEngine']}
+
+    async def request(self, target, message_type, **kwargs):
+        self.calls.append((target, message_type, kwargs))
+        return {'data': {'accepted': True}}
+
+
+class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
+    def make_domain(self):
+        domain = object.__new__(PipelineDomain)
+        domain.pipelines = {'video_translate': (_pipeline(), object())}
+        domain.owner_epoch = '8'
+        domain.revision = 0
+        domain.registry = None
+        domain.engine_owner_epoch = None
+        domain.engine_revision = 0
+        domain.engine_capabilities = None
+        domain.ready = False
+        domain.engine_handlers = set()
+        domain.active_pipeline_handlers = set()
+        domain.registered_pipeline_handlers = set()
+        domain.pipeline_handlers = {'video_translate': lambda msg: None}
+        domain.static_handler_names = ('ping',)
+        domain.handler_update_lock = asyncio.Lock()
+        domain.background_tasks = set()
+        domain.watch_task = None
+        domain.sdk = _SDK()
+        return domain
+
+    async def test_intersects_engine_languages_and_versions_snapshot_changes(self):
+        domain = self.make_domain()
+        first = SimpleNamespace(source_domain='engines', data={
+            'owner_epoch': '3', 'revision': 1,
+            'capabilities': {'translation_target_languages': ['zh']},
+        })
+
+        result = await domain.engine_capability_snapshot(first)
+
+        self.assertTrue(result['accepted'])
+        self.assertEqual(domain.revision, 1)
+        self.assertEqual(domain.registry[0]['create_spec'][0]['options'], [
+            {'value': 'zh', 'label': '简体中文'}])
+
+        duplicate = await domain.engine_capability_snapshot(first)
+        self.assertTrue(duplicate['unchanged'])
+        self.assertEqual(domain.revision, 1)
+
+        changed = SimpleNamespace(source_domain='engines', data={
+            'owner_epoch': '3', 'revision': 2,
+            'capabilities': {'translation_target_languages': ['en']},
+        })
+        await domain.engine_capability_snapshot(changed)
+        self.assertEqual(domain.revision, 2)
+        self.assertEqual(domain.registry[0]['create_spec'][0]['options'], [
+            {'value': 'en', 'label': 'English'}])
+
+    async def test_consumer_ready_replays_exact_durable_snapshot(self):
+        domain = self.make_domain()
+        domain.ready = True
+        domain.revision = 4
+        domain.registry = [_pipeline()]
+        message = SimpleNamespace(source_domain='web', data={'consumer_epoch': '12'})
+
+        result = await domain.consumer_ready(message)
+
+        self.assertEqual(result, {'accepted': True})
+        target, message_type, kwargs = domain.sdk.calls[0]
+        self.assertEqual((target, message_type), ('web.pipeline_registry_update', 'Durable'))
+        self.assertEqual(kwargs['data']['owner_epoch'], '8')
+        self.assertEqual(kwargs['data']['revision'], 4)
+        self.assertEqual(kwargs['data']['pipelines'], domain.registry)
+
+    async def test_consumer_ready_rejects_unknown_source(self):
+        domain = self.make_domain()
+        message = SimpleNamespace(source_domain='engines', data={'consumer_epoch': '2'})
+        with self.assertRaises(PermissionError):
+            await domain.consumer_ready(message)
+
+    async def test_engine_offline_revokes_only_pipeline_route_and_keeps_domain_ready(self):
+        domain = self.make_domain()
+        domain.ready = True
+        await domain.engine_capability_snapshot(SimpleNamespace(source_domain='engines', data={
+            'owner_epoch':'3','revision':1,'capabilities':{'translation_target_languages':['zh']}}))
+        self.assertEqual(domain.registered_pipeline_handlers, {'video_translate'})
+        domain.sdk.runtime.get_domain.return_value = {'status':'Stopped'}
+        await domain._refresh_engine_state()
+        self.assertTrue(domain.ready)
+        self.assertEqual(domain.registered_pipeline_handlers,set())
+        self.assertNotIn('video_translate', domain.sdk._handlers)
+        self.assertIn('ping',domain.sdk._handlers)
+        await asyncio.gather(*domain.background_tasks)
+
+    async def test_stale_engine_generation_cannot_restore_routes(self):
+        domain = self.make_domain()
+        domain.sdk.runtime.get_domain.return_value = {'status':'Active','instance_id':4}
+        result = await domain.engine_capability_snapshot(SimpleNamespace(source_domain='engines', data={
+            'owner_epoch':'3','revision':99,'capabilities':{'translation_target_languages':['zh']}}))
+        self.assertTrue(result['stale'])
+        self.assertEqual(domain.registered_pipeline_handlers,set())
+
+    async def test_language_change_with_same_route_publishes_new_registry(self):
+        domain = self.make_domain()
+        domain.ready=True
+        for rev,lang in [(1,'zh'),(2,'en')]:
+            await domain.engine_capability_snapshot(SimpleNamespace(source_domain='engines', data={
+                'owner_epoch':'3','revision':rev,'capabilities':{'translation_target_languages':[lang]}}))
+            await asyncio.gather(*domain.background_tasks)
+        pushes=[c for c in domain.sdk.calls if c[0]=='task.pipeline_registry_update']
+        self.assertEqual(len(pushes),2)
+        self.assertEqual(pushes[-1][2]['data']['pipelines'][0]['create_spec'][0]['options'][0]['value'],'en')
+
+    async def test_boot_without_engine_is_independently_ready(self):
+        domain=self.make_domain()
+        domain._runtime_epoch=AsyncMock(return_value='8')
+        domain._engine_health_loop=AsyncMock()
+        await domain.boot()
+        self.assertTrue(domain.ping(None)['ready'])
+        self.assertEqual(domain.ping(None)['available_pipelines'],[])
+        await domain.watch_task
+        await asyncio.gather(*domain.background_tasks)
+
+
+if __name__ == '__main__':
+    unittest.main()
