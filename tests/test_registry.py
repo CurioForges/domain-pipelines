@@ -28,7 +28,7 @@ class _SDK:
         return register
 
     async def query_handlers_async(self, **kwargs):
-        return {'routes':['engines.TranslationEngine']}
+        return {'routes':['engines.TranslationEngine'], 'handlers':[{'target':'scheduler.pipeline_registry_update'},{'target':'custom.pipeline_registry_update'}]}
 
     async def request(self, target, message_type, **kwargs):
         self.calls.append((target, message_type, kwargs))
@@ -101,11 +101,14 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs['data']['revision'], 4)
         self.assertEqual(kwargs['data']['pipelines'], domain.registry)
 
-    async def test_consumer_ready_rejects_unknown_source(self):
+    async def test_consumer_ready_accepts_any_internal_consumer(self):
         domain = self.make_domain()
         message = SimpleNamespace(source_domain='engines', data={'consumer_epoch': '2'})
-        with self.assertRaises(PermissionError):
-            await domain.consumer_ready(message)
+        domain.ready=True
+        domain.registry=[]
+        result=await domain.consumer_ready(message)
+        self.assertTrue(result['accepted'])
+        self.assertEqual(domain.sdk.calls[-1][0],'engines.pipeline_registry_update')
 
     async def test_engine_offline_revokes_only_pipeline_route_and_keeps_domain_ready(self):
         domain = self.make_domain()
@@ -136,7 +139,7 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
             await domain.engine_capability_snapshot(SimpleNamespace(source_domain='engines', data={
                 'owner_epoch':'3','revision':rev,'capabilities':{'translation_target_languages':[lang]}}))
             await asyncio.gather(*domain.background_tasks)
-        pushes=[c for c in domain.sdk.calls if c[0]=='task.pipeline_registry_update']
+        pushes=[c for c in domain.sdk.calls if c[0]=='scheduler.pipeline_registry_update']
         self.assertEqual(len(pushes),2)
         self.assertEqual(pushes[-1][2]['data']['pipelines'][0]['create_spec'][0]['options'][0]['value'],'en')
 

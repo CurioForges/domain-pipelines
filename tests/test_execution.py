@@ -20,7 +20,7 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
                 {'job_id': job, 'status': 'running', 'pipeline_params': {}})
 
     def execute(self, job, pipeline, run):
-        msg = SimpleNamespace(data={'job_id': job}, source_domain='task', message_id='message:' + job)
+        msg = SimpleNamespace(data={'job_id': job}, source_domain='scheduler', message_id='message:' + job)
         return self.executor.execute(pipeline, run, msg,
             lambda item: RunContext(self.sdk, item, self.loop, 1, 'epoch'))
 
@@ -98,14 +98,14 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sdk.rows['execution:message:two']['data']['status'], 'cancelled')
 
     async def test_context_factory_failure_does_not_leak_admission(self):
-        msg = SimpleNamespace(data={'job_id':'one'},source_domain='task',message_id='call')
+        msg = SimpleNamespace(data={'job_id':'one'},source_domain='scheduler',message_id='call')
         def broken(item):
             raise RuntimeError('factory failed')
         with self.assertRaisesRegex(RuntimeError, 'factory failed'):
             await self.executor.execute('video', lambda d, c: {}, msg, broken)
         self.assertFalse(self.executor.current)
 
-    async def test_business_failure_is_recorded_and_returns_existing_task_shape(self):
+    async def test_business_failure_is_recorded_and_returns_pipeline_result_envelope(self):
         def broken(data, ctx):
             raise RuntimeError('step failed')
         result = await self.execute('one', 'video', broken)
@@ -113,3 +113,16 @@ class ExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['execution_id'], 'message:one')
         self.assertEqual(self.sdk.rows['execution:message:one']['data']['status'], 'failed')
         self.assertEqual(result['error'], 'step failed')
+
+    async def test_cancel_is_not_bound_to_dispatch_source(self):
+        entered=threading.Event()
+        def run(data,ctx):
+            entered.set()
+            deadline=time.monotonic()+3
+            while not ctx.cancelled and time.monotonic()<deadline:time.sleep(.005)
+            return {}
+        work=asyncio.create_task(self.execute('one','video',run))
+        await self.wait_flag(entered)
+        self.assertEqual(self.executor.current['one'].source,'scheduler')
+        self.assertIsNotNone(self.executor.cancel('one'))
+        self.assertEqual((await work)['outcome'],'cancelled')

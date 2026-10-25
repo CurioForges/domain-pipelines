@@ -23,8 +23,7 @@ def json_type(value):
 
 
 def summary(record_id, job_id, step, *, preview=False):
-    encoded = step.get('outputs')
-    outputs = unpack(encoded) if step.get('_modern') else encoded
+    outputs = unpack(step['outputs'])
     detail = {'type': json_type(outputs)}
     if isinstance(outputs, dict):
         detail.update(field_count=len(outputs), fields=[{'name': key, 'type': json_type(value)}
@@ -32,7 +31,7 @@ def summary(record_id, job_id, step, *, preview=False):
         if len(outputs) > 100:
             detail['omitted_field_count'] = len(outputs) - 100
     result = {'record_id': record_id, 'job_id': job_id, 'step_name': step.get('step_name'),
-              'created_at': step.get('completed_at', step.get('created_at')),
+              'created_at': step['completed_at'],
               'artifacts': step.get('artifacts', []), 'output_summary': detail, 'outputs_omitted': True}
     if preview:
         def default(value):
@@ -56,13 +55,12 @@ async def checkpoint_summaries(sdk, job_id, step_name=None):
     result = []
     for row in await query_rows(sdk, job_id):
         data = row['data']
-        steps = data['steps'] if data.get('schema_version') == SCHEMA_VERSION else [data]
-        for step in steps:
+        if data.get('schema_version') != SCHEMA_VERSION:
+            raise ValueError('不支持的检查点版本')
+        for step in data['steps']:
             if step_name is not None and step.get('step_name') != step_name:
                 continue
-            item = dict(step)
-            item['_modern'] = data.get('schema_version') == SCHEMA_VERSION
-            result.append(summary(row['record_id'], job_id, item, preview=step_name is not None))
+            result.append(summary(row['record_id'], job_id, step, preview=step_name is not None))
     if step_name and result:
         return [max(result, key=lambda value: value['created_at'] or 0)]
     return result

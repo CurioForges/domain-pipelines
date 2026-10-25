@@ -29,19 +29,11 @@ class CheckpointStore:
     def begin(self, plan):
         async def initialize():
             rows = await query_rows(self.sdk, self.job_id)
-            if any(row['data'].get('schema_version') not in (None, SCHEMA_VERSION) for row in rows):
+            if any(row['data'].get('schema_version') != SCHEMA_VERSION for row in rows):
                 raise ValueError('不支持的检查点版本，拒绝覆盖')
-            modern = [row for row in rows if row['data'].get('schema_version') == SCHEMA_VERSION]
-            if rows and not (len(rows) == 1 and modern and rows[0]['record_id'] == self.record_id):
-                previous = await self.sdk.storage_query_async(category='pipelines_checkpoint_migrations',
-                    filter={'job_id': self.job_id}, limit=1)
-                if not previous['items']:
-                    await self.sdk.storage_insert_async('migration:' + self.record_id,
-                        'pipelines_checkpoint_migrations', {'job_id': self.job_id, 'rows': rows}, upsert=False)
-                for row in rows:
-                    await self.sdk.storage_delete_async(record_id=row['record_id'])
-                modern = []
-            data = copy.deepcopy(modern[0]['data']) if modern else {
+            if rows and (len(rows) != 1 or rows[0]['record_id'] != self.record_id):
+                raise ValueError('每个任务只能有一份规范检查点记录')
+            data = copy.deepcopy(rows[0]['data']) if rows else {
                 'schema_version': SCHEMA_VERSION, 'job_id': self.job_id,
                 'pipeline_id': self.pipeline_id, 'plan': [], 'steps': []}
             if data['job_id'] != self.job_id:

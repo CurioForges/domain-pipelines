@@ -195,12 +195,11 @@ class CheckpointTests(unittest.IsolatedAsyncioTestCase):
             await self.run_chain()
         self.assertIn('future', self.sdk.rows)
 
-    async def test_legacy_records_archived_through_hub_before_migration(self):
-        await self.sdk.storage_insert_async('legacy', CATEGORY, {'job_id': 'job', 'step_name': 'First', 'outputs': {}})
-        await self.run_chain()
-        self.assertNotIn('legacy', self.sdk.rows)
-        self.assertEqual(len([row for row in self.sdk.rows.values() if row['category'] == CATEGORY]), 1)
-        self.assertTrue(any(row['category'] == 'pipelines_checkpoint_migrations' for row in self.sdk.rows.values()))
+    async def test_noncanonical_records_are_rejected_without_migration(self):
+        await self.sdk.storage_insert_async('wrong-id', CATEGORY, {'job_id':'job','schema_version':2})
+        with self.assertRaisesRegex(ValueError, '只能有一份规范检查点'):
+            await self.run_chain()
+        self.assertEqual(list(self.sdk.rows), ['wrong-id'])
 
     def test_fingerprint_uses_source_and_canonical_inputs(self):
         self.assertEqual(fingerprint(First(), {'a': 1, 'b': 2}), fingerprint(First(), {'b': 2, 'a': 1}))

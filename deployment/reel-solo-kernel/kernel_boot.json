@@ -1,0 +1,73 @@
+{
+  "db_path": "./data/atelier_kernel.db",
+  "domains": [
+    {
+      "domain_id": "engines",
+      "command": "./.venv/bin/python",
+      "args": [
+        "-m",
+        "domains.engines"
+      ],
+      "working_dir": ".",
+      "env": {
+        "GCP_MODELS_DIR": "/home/Architecture/checkpoints/"
+      }
+    },
+    {
+      "domain_id": "pipelines",
+      "command": "./.venv/bin/python",
+      "args": [
+        "-m",
+        "domains.pipelines"
+      ],
+      "working_dir": "."
+    },
+    {
+      "domain_id": "scheduler",
+      "command": "./.venv/bin/python",
+      "args": [
+        "-m",
+        "domains.scheduler"
+      ],
+      "working_dir": "."
+    },
+    {
+      "domain_id": "web",
+      "command": "node",
+      "args": [
+        "server.mjs"
+      ],
+      "working_dir": "./domains/web",
+      "env": {
+        "ATELIER_WEB_HOST": "0.0.0.0"
+      }
+    },
+    {
+      "domain_id": "media",
+      "command": "./.venv/bin/python",
+      "args": [
+        "-m",
+        "domains.media"
+      ],
+      "working_dir": "."
+    },
+    {
+      "domain_id": "publishers",
+      "command": "node",
+      "args": [
+        "domain.mjs"
+      ],
+      "working_dir": "./domains/publishers"
+    },
+    {
+      "domain_id": "daemons",
+      "command": "./.venv/bin/python",
+      "args": [
+        "-m",
+        "domains.daemons"
+      ],
+      "working_dir": "."
+    }
+  ],
+  "web_ui_enabled": false
+}

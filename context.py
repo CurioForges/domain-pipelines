@@ -12,7 +12,7 @@ async def report_progress(sdk,item,attempt,progress,message):
         return {'data': {'ignored': True}}
     item.progress = float(progress)
     sdk.logger.progress(message,key=f'pipeline:{item.job_id}',frac=item.progress)
-    return await sdk.request('task.progress','Volatile',data={'job_id':item.job_id,'attempt':attempt,
+    return await sdk.request('scheduler.progress','Volatile',data={'job_id':item.job_id,'attempt':attempt,
         'percent':float(progress)*100,'message':message[:128]})
 
 

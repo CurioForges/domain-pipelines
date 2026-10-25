@@ -16,7 +16,7 @@ class NativeKernelTests(unittest.TestCase):
                 spec = {'db_path':str(folder/'kernel.db'),'web_ui_enabled':False,'domains':[
                     {'domain_id':role,'command':str(root/'.venv/bin/python'),
                      'args':['-m','domains.pipelines.tests.kernel_probe',role,str(phase),str(folder)],
-                     'working_dir':str(root)} for role in ('pipelines','task','scheduler')]}
+                     'working_dir':str(root)} for role in ('pipelines','scheduler')]}
                 config = folder/'boot.json'
                 config.write_text(json.dumps(spec))
                 result_path = folder/f'result-{phase}.json'

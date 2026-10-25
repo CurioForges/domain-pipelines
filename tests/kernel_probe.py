@@ -10,7 +10,6 @@ from domains.pipelines.domain import PipelineDomain
 from domains.pipelines.execution import SerialExecutor
 from domains.pipelines.execution_records import ExecutionRecords
 from domains.pipelines.framework import PipelineStep, StepExecutor, StepDataStore
-from domains.task.impl.runner_service import TaskRunnerService
 from domains.scheduler.impl.service import JobSchedulerService
 
 ROLE, PHASE, ROOT = sys.argv[1], int(sys.argv[2]), Path(sys.argv[3])
@@ -76,20 +75,11 @@ async def main():
             domain.owner_epoch = str((await sdk.runtime.get_domain('pipelines'))['instance_id'])
             await domain.records.recover(domain.owner_epoch)
             domain.ready = True
-    elif ROLE == 'task':
-        service = TaskRunnerService(sdk)
-        async def run(msg):
-            return await service.execute(msg.data)
-        async def progress(msg):
-            return {'accepted': True}
-        sdk.handler('run')(run)
-        sdk.handler('progress')(progress)
     else:
         async def start():
             for _ in range(200):
                 found = await sdk.query_handlers_async(target='pipelines.probe_video')
-                task = await sdk.query_handlers_async(target='task.run')
-                if found.get('handlers') and task.get('handlers'):
+                if found.get('handlers'):
                     ready = (await sdk.request('pipelines.ping', 'Ephemeral', data={}))['data']
                     if ready['ready']:
                         break
@@ -99,11 +89,11 @@ async def main():
             await sdk.storage_insert_async('probe-job', 'scheduler_jobs', {
                 'job_id':'probe-job','id':'probe-job','status':'running','task_type':'probe_video',
                 'pipeline_params':{},'checkpoint_cleanup_pending':None}, upsert=True)
-            outcome = (await sdk.request('task.run','Durable',data={
-                'job_id':'probe-job','task_type':'probe_video','row':{'pipeline_params':{}}},timeout=20))['data']
+            scheduler = JobSchedulerService(sdk, {}, None)
+            outcome = await scheduler._execute_pipeline({'job_id':'probe-job',
+                'task_type':'probe_video','pipeline_params':{}})
             before = await sdk.storage_query_async(domain='pipelines',category='pipelines_job_checkpoints',
                 filter={'job_id':'probe-job'})
-            scheduler = JobSchedulerService(sdk, {}, None)
             await scheduler.on_job_finished(outcome)
             after = await sdk.storage_query_async(domain='pipelines',category='pipelines_job_checkpoints',
                 filter={'job_id':'probe-job'})

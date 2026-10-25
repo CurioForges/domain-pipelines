@@ -50,8 +50,6 @@ class PipelineDomain:
 
     def register(self, name, run):
         async def execute(msg):
-            if msg.source_domain != 'task':
-                raise PermissionError('仅 task 可派发管线')
             if not self.ready:
                 raise RuntimeError('管线域未就绪')
             if name not in self.registered_pipeline_handlers:
@@ -239,10 +237,7 @@ class PipelineDomain:
 
     async def engine_capability_snapshot(self, msg):
         """接收 engines 的 Durable 能力完整快照，并重算本域端到端管线声明。"""
-        if msg.source_domain != 'engines':
-            raise PermissionError('引擎能力快照只能来自 engines')
-        # Pipe identity authenticates the domain name; verify the current process
-        # generation as well before accepting a delayed capability declaration.
+        # Reject delayed capability declarations from an obsolete engine generation.
         active_epoch = await self._active_engine_epoch()
         if active_epoch is None or msg.data.get('owner_epoch') != active_epoch:
             return {'accepted': False, 'stale': True}
@@ -271,7 +266,10 @@ class PipelineDomain:
         ))['data']
 
     async def _push_registry_to_available(self):
-        for domain in ('task', 'scheduler', 'web', 'daemons'):
+        handlers = await self.sdk.query_handlers_async()
+        consumers = {item['target'].split('.', 1)[0] for item in handlers.get('handlers', [])
+                     if item.get('target', '').endswith('.pipeline_registry_update')}
+        for domain in sorted(consumers):
             try:
                 await self._push_snapshot(domain)
             except asyncio.CancelledError:
@@ -281,9 +279,7 @@ class PipelineDomain:
                                       layer='PIPELINES', component='Registry')
 
     async def consumer_ready(self, msg):
-        """固定消费域完成启动或恢复后，请求重放当前完整管线声明。"""
-        if msg.source_domain not in ('task', 'scheduler', 'web', 'daemons'):
-            raise PermissionError('consumer_ready 只允许固定管线消费者')
+        """消费域完成启动或恢复后，请求重放当前完整管线声明。"""
         consumer_epoch = msg.data.get('consumer_epoch')
         self._epoch_number(consumer_epoch, 'consumer_epoch')
         if not self.ready:
@@ -324,7 +320,7 @@ class PipelineDomain:
 
     async def cancel(self, msg):
         """请求取消本来源域发起的管线，并取消其正在等待的引擎调用。"""
-        item = self.executor.cancel(msg.data['job_id'], msg.source_domain)
+        item = self.executor.cancel(msg.data['job_id'])
         if item is not None and item.engine_message_id:
             await self.sdk.request('engines.cancel', 'Durable', data={'call_id': item.engine_message_id})
         return {'cancel_requested': item is not None}
@@ -332,8 +328,9 @@ class PipelineDomain:
     async def cleanup(self,msg):
         """任务删除或 scheduler 成功终态确认后幂等清理；保留媒体与执行审计。"""
         success = msg.data.get('reason') == 'succeeded'
-        if msg.source_domain != ('scheduler' if success else 'task'):
-            raise PermissionError('检查点清理来源不合法')
+        reason = msg.data.get('reason')
+        if reason not in ('succeeded', 'deleted'):
+            raise ValueError('清理原因必须为 succeeded 或 deleted')
         execution_id = msg.data.get('execution_id') if success else None
         if success and not isinstance(execution_id, str):
             raise ValueError('成功确认必须带 execution_id')
@@ -352,7 +349,6 @@ class PipelineDomain:
 
     async def engine_progress(self,msg):
         """接收 engines 当前调用的逐项进度；按内核 message_id 与 attempt 拒绝迟到消息。"""
-        if msg.source_domain!='engines':raise PermissionError('进度只能来自 engines')
         item=self.executor.current.get(msg.data['job_id'])
         if item is None or item.engine_message_id!=msg.data['message_id'] or item.attempt!=msg.data['attempt']:
             return {'ignored':True}

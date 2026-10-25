@@ -27,10 +27,8 @@ class SerialExecutor:
         self.current = {}
         self.stopping = False
 
-    def cancel(self, job_id, source):
+    def cancel(self, job_id):
         item = self.current.get(job_id)
-        if item is not None and item.source != source:
-            raise PermissionError('只能取消本来源域发起的管线')
         if item is not None and item.status not in ('queued', 'running'):
             return None
         if item is not None:
