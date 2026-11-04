@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from domains.pipelines.framework import StepExecutor, StepDataStore, PipelineStep
 from domains.pipelines.framework.checkpoint import CheckpointStore, CATEGORY, clear_checkpoint
-from domains.pipelines.framework.fingerprint import fingerprint, pack, unpack
+from domains.pipelines.framework.fingerprint import step_source, pack, unpack
 
 
 class MemorySDK:
@@ -125,39 +125,39 @@ class CheckpointTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rows[0]['data']['execution_id'], 'run-2')
         self.assertEqual(len(checkpoints.snapshot['steps']), 3)
 
-    async def test_first_mismatch_forces_identical_downstream_to_run(self):
+    async def test_source_mismatch_reexecutes_only_its_own_step(self):
         _, checkpoint = await self.run_chain()
-        self.sdk.rows[checkpoint.record_id]['data']['steps'][1]['fingerprint'] = 'bad'
+        self.sdk.rows[checkpoint.record_id]['data']['steps'][1]['step_source'] = 'changed class'
         await self.run_chain()
-        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 2, 2))
+        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 2, 1))
 
-    async def test_invalid_suffix_removed_before_interruption_and_recoverable(self):
+    async def test_failed_reexecution_preserves_other_cached_stages(self):
         _, checkpoint = await self.run_chain()
-        self.sdk.rows[checkpoint.record_id]['data']['steps'][1]['fingerprint'] = 'bad'
+        self.sdk.rows[checkpoint.record_id]['data']['steps'][1]['step_source'] = 'changed class'
         Second.fail = True
         with self.assertRaisesRegex(RuntimeError, 'interrupted'):
             await self.run_chain()
-        self.assertEqual(len(self.sdk.rows[checkpoint.record_id]['data']['steps']), 1)
+        self.assertEqual(len(self.sdk.rows[checkpoint.record_id]['data']['steps']), 3)
         Second.fail = False
         await self.run_chain(execution_id='run-3')
-        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 3, 2))
+        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 3, 1))
 
-    async def test_changed_input_invalidates_whole_suffix(self):
+    async def test_inputs_do_not_gate_existing_stage_cache(self):
         await self.run_chain()
         store, _ = await self.run_chain(seed=5)
-        self.assertEqual((First.calls, Second.calls, Third.calls), (2, 2, 2))
-        self.assertEqual(store.require('c'), 22)
+        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 1, 1))
+        self.assertEqual(store.require('c'), 14)
 
     async def test_empty_output_is_completed_and_reused(self):
         await self.run_chain((Empty,))
         await self.run_chain((Empty,))
         self.assertEqual(Empty.calls, 1)
 
-    async def test_artifact_corruption_is_a_miss(self):
+    async def test_artifact_content_is_not_rehashed(self):
         store, _ = await self.run_chain((FileStep,))
         store.require('file').write_text('broken')
         await self.run_chain((FileStep,))
-        self.assertEqual(FileStep.calls, 2)
+        self.assertEqual(FileStep.calls, 1)
 
     async def test_cancellation_does_not_save_incomplete_step(self):
         _, checkpoint = await self.run_chain((First, CancelStep, Third))
@@ -195,20 +195,42 @@ class CheckpointTests(unittest.IsolatedAsyncioTestCase):
             await self.run_chain()
         self.assertIn('future', self.sdk.rows)
 
-    async def test_noncanonical_records_are_rejected_without_migration(self):
-        await self.sdk.storage_insert_async('wrong-id', CATEGORY, {'job_id':'job','schema_version':2})
-        with self.assertRaisesRegex(ValueError, '只能有一份规范检查点'):
-            await self.run_chain()
-        self.assertEqual(list(self.sdk.rows), ['wrong-id'])
+    async def test_existing_record_identity_is_preserved_without_hashing_job_id(self):
+        _, checkpoint = await self.run_chain()
+        row = self.sdk.rows.pop(checkpoint.record_id)
+        row['record_id'] = 'existing-record'
+        self.sdk.rows['existing-record'] = row
+        _, restored = await self.run_chain()
+        self.assertEqual(restored.record_id, 'existing-record')
+        self.assertEqual(list(self.sdk.rows), ['existing-record'])
+        self.assertEqual(First.calls, 1)
 
-    def test_fingerprint_uses_source_and_canonical_inputs(self):
-        self.assertEqual(fingerprint(First(), {'a': 1, 'b': 2}), fingerprint(First(), {'b': 2, 'a': 1}))
-        self.assertEqual(fingerprint(First(), {'x': {'b':2,'a':1}}),
-                         fingerprint(First(), {'x': {'a':1,'b':2}}))
-        old = fingerprint(First(), {'a': 1})
+    async def test_cached_reuse_does_not_read_media_or_compute_sha256(self):
+        store, _ = await self.run_chain((FileStep,))
+        with patch('hashlib.sha256', side_effect=AssertionError('no hashing')), \
+             patch.object(Path, 'open', side_effect=AssertionError('no artifact reads')):
+            await self.run_chain((FileStep,))
+        self.assertEqual(FileStep.calls, 1)
+
+    async def test_missing_cache_reexecutes_only_that_stage(self):
+        _, checkpoint = await self.run_chain()
+        del self.sdk.rows[checkpoint.record_id]['data']['steps'][1]
+        await self.run_chain()
+        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 2, 1))
+
+    async def test_legacy_hash_is_not_misrepresented_as_a_source_match(self):
+        _, checkpoint = await self.run_chain()
+        row = self.sdk.rows[checkpoint.record_id]['data']['steps'][1]
+        del row['step_source']
+        row['fingerprint'] = 'old mixed hash'
+        await self.run_chain()
+        self.assertEqual((First.calls, Second.calls, Third.calls), (1, 2, 1))
+
+    def test_source_identity_is_literal_class_source(self):
+        old = step_source(First())
         with patch('domains.pipelines.framework.fingerprint.inspect.getsource', return_value='changed class'):
-            self.assertNotEqual(old, fingerprint(First(), {'a': 1}))
-        self.assertNotEqual(old, fingerprint(First(), {'a': 2}))
+            self.assertEqual(step_source(First()), 'changed class')
+            self.assertNotEqual(old, step_source(First()))
 
     def test_codec_roundtrip_and_rejects_opaque_values(self):
         value = {'kind': 'path', 'value': 'ordinary data', 'nested': (Path('a'), [b'bytes', {'x': 1}])}

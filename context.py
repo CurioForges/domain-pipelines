@@ -68,17 +68,21 @@ class RunContext:
             state=state,
         )
 
-    def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, progress=None, timeout=3600):
+    def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, progress=None, timeout=None):
+        """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""
         async def invoke():
             if self.cancelled:
                 raise PipelineCancelled('管线已取消')
-            mid = await self.sdk.send(target, 'Durable', data={
+            payload = {
+                'op': 'batch' if batch is not None else 'infer',
                 'job_id': self.item.job_id, 'attempt': self.attempt, 'step': step,
                 'kwargs': self.values.encode(kwargs or {}), 'init': self.values.encode(init or {}),
-                'args': self.values.encode(args or []), 'batch': self.values.encode(batch),
-                'execution': 'map_concurrent' if parallel else 'infer', 'collect_errors':collect_errors,
+                'args': self.values.encode(args or []), 'collect_errors': bool(collect_errors),
                 'progress': {'target':'pipelines.engine_progress','start':progress[0],'end':progress[1]}
-                            if progress is not None else None}, timeout=30)
+                            if progress is not None else None}
+            if batch is not None:
+                payload['items'] = self.values.encode(batch)
+            mid = await self.sdk.send(target, 'Durable', data=payload, timeout=30)
             self.item.engine_message_id = mid
             try:
                 if self.cancelled:
@@ -93,4 +97,4 @@ class RunContext:
             finally:
                 self.sdk.forget_result(mid)
                 self.item.engine_message_id = None
-        return self.wait(invoke(), timeout + 60)
+        return self.wait(invoke(), None if timeout is None else timeout + 60)

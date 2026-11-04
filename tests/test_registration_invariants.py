@@ -22,17 +22,10 @@ class RegistrationInvariantTests(unittest.TestCase):
         for relative, digest in fixture['files'].items():
             self.assertEqual(hashlib.sha256((root/relative).read_bytes()).hexdigest(),digest,relative)
 
-    def test_all_video_context_reads_are_declared_as_effective_inputs(self):
-        from domains.pipelines.definitions.video.checkpoint_inputs import _KEYS, _EXTERNAL_KEYS
-        base = Path(__file__).parents[1]/'definitions/video/steps'
-        for path in base.glob('s*.py'):
-            tree = ast.parse(path.read_text())
-            classes = [node for node in tree.body if isinstance(node,ast.ClassDef)
-                       and any(isinstance(b,ast.Name) and b.id=='PipelineStep' for b in node.bases)]
-            for cls in classes:
-                reads = {call.args[0].value for call in ast.walk(cls) if isinstance(call,ast.Call)
-                         and isinstance(call.func,ast.Attribute) and isinstance(call.func.value,ast.Name)
-                         and call.func.value.id=='ctx' and call.func.attr in ('get','require','has')
-                         and call.args and isinstance(call.args[0],ast.Constant)}
-                missing = reads-set(_KEYS[cls.name])-set(_EXTERNAL_KEYS.get(cls.name, ()))
-                self.assertFalse(missing,(cls.name,missing))
+    def test_video_runner_does_not_project_inputs_for_checkpoint_reuse(self):
+        root = Path(__file__).parents[1]
+        runner = (root/'definitions/video/runner.py').read_text(encoding='utf8')
+        executor = (root/'framework/step_executor.py').read_text(encoding='utf8')
+        self.assertNotIn('input_policy', runner)
+        self.assertNotIn('file_inputs', executor)
+        self.assertNotIn('input_policy', executor)

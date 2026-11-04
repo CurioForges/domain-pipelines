@@ -128,7 +128,7 @@ class StepContext:
     def has(self, key: str) -> bool:
         return self._store.has(key)
 
-    def call_engine(self,target,*,step,kwargs=None,init=None,args=None,batch=None,parallel=False,collect_errors=False,progress=None,timeout=3600):
+    def call_engine(self,target,*,step,kwargs=None,init=None,args=None,batch=None,parallel=False,collect_errors=False,progress=None,timeout=None):
         """通过管线域自己的 SDK 连接调用引擎处理器。"""
         mapped=tuple(self._p0+value*(self._p1-self._p0) for value in progress) if progress is not None else None
         return self._task_ctx.call_engine(target,step=step,kwargs=kwargs,init=init,args=args,batch=batch,parallel=parallel,collect_errors=collect_errors,progress=mapped,timeout=timeout)

@@ -1,15 +1,14 @@
 """One task snapshot, persisted exclusively through native Kernel storage methods."""
 import copy
-import hashlib
 import time
-from .fingerprint import pack, unpack, artifacts, valid_artifacts
+from .fingerprint import pack, unpack
 
 CATEGORY = 'pipelines_job_checkpoints'
 SCHEMA_VERSION = 2
 
 
 def record_id(job_id):
-    return 'checkpoint:' + hashlib.sha256(job_id.encode('utf-8')).hexdigest()
+    return 'checkpoint:' + job_id
 
 
 async def query_rows(sdk, job_id):
@@ -31,8 +30,10 @@ class CheckpointStore:
             rows = await query_rows(self.sdk, self.job_id)
             if any(row['data'].get('schema_version') != SCHEMA_VERSION for row in rows):
                 raise ValueError('不支持的检查点版本，拒绝覆盖')
-            if rows and (len(rows) != 1 or rows[0]['record_id'] != self.record_id):
+            if len(rows) > 1:
                 raise ValueError('每个任务只能有一份规范检查点记录')
+            if rows:
+                self.record_id = rows[0]['record_id']
             data = copy.deepcopy(rows[0]['data']) if rows else {
                 'schema_version': SCHEMA_VERSION, 'job_id': self.job_id,
                 'pipeline_id': self.pipeline_id, 'plan': [], 'steps': []}
@@ -40,12 +41,6 @@ class CheckpointStore:
                 raise ValueError('检查点任务身份不一致')
             if data['pipeline_id'] != self.pipeline_id:
                 data['steps'] = []
-            common = 0
-            for old, new in zip(data['plan'], plan):
-                if old != new:
-                    break
-                common += 1
-            data['steps'] = data['steps'][:common]
             data.update(plan=list(plan), pipeline_id=self.pipeline_id, execution_id=self.execution_id)
             await self._write(data)
         self.wait(initialize())
@@ -56,34 +51,26 @@ class CheckpointStore:
         await self.sdk.storage_insert_async(self.record_id, CATEGORY, candidate, upsert=True)
         self.snapshot = candidate
 
-    def load(self, index, step_key, digest):
-        records = self.snapshot['steps']
-        if index >= len(records):
-            return None
-        row = records[index]
-        if (row['step_key'] != step_key or row['fingerprint'] != digest
-                or not row['completed'] or not row.get('reusable', True)):
-            return None
-        if not valid_artifacts(row['artifacts']):
+    def load(self, index, step_key, source):
+        row = next((row for row in self.snapshot['steps'] if row['step_key'] == step_key), None)
+        if row is None or row.get('step_source') != source:
             return None
         outputs = unpack(row['outputs'])
         if not isinstance(outputs, dict):
             raise TypeError('检查点步骤输出必须为对象')
         return outputs
 
-    def invalidate_from(self, index):
-        data = copy.deepcopy(self.snapshot)
-        data['steps'] = data['steps'][:index]
-        self.wait(self._write(data))
-
-    def save(self, index, step_key, digest, outputs, *, reusable=True):
+    def save(self, index, step_key, source, outputs):
         if not isinstance(outputs, dict):
             raise TypeError('步骤输出必须为对象')
         data = copy.deepcopy(self.snapshot)
-        data['steps'] = data['steps'][:index] + [{
+        rows = [row for row in data['steps'] if row['step_key'] != step_key]
+        rows.append({
             'step_key': step_key, 'step_name': step_key.split(':', 1)[1].rsplit('.', 1)[-1],
-            'fingerprint': digest, 'completed': True, 'reusable': reusable,
-            'outputs': pack(outputs), 'artifacts': artifacts(outputs), 'completed_at': time.time()}]
+            'step_source': source, 'completed': True,
+            'outputs': pack(outputs), 'completed_at': time.time()})
+        order = {key: position for position, key in enumerate(data['plan'])}
+        data['steps'] = sorted(rows, key=lambda row: order.get(row['step_key'], len(order)))
         self.wait(self._write(data))
 
 
