@@ -18,9 +18,9 @@ _ENGINE_FAILURE_LIMIT = 4
 class PipelineDomain:
     def __init__(self):
         self.sdk = AtelierDomain(domain='pipelines')
-        from atelier_runtime import logger
+        from atelier_sdk import logger
         logger.detach_console()
-        logging.getLogger(logger.ROOT).addHandler(self.sdk.attach_stdlib_logging())
+        self.sdk.attach_stdlib_logging()
         self.pipelines = discover()
         self.executor = SerialExecutor()
         self.records = ExecutionRecords(self.sdk)
