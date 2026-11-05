@@ -1,0 +1,4 @@
+# 管线内部工作文件（字幕等中间产物）由管线自身生命周期管理，
+# 迁移到 vfs:// 需要管线域整体启用 C4 拦截，先豁免。
+definitions/video/steps/s07_video.py
+definitions/video/units/subtitle.py
