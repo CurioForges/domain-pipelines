@@ -275,7 +275,7 @@ class PipelineDomain:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                self.sdk.logger.debug('管线声明推送暂不可达 target=%s err=%s', domain, error,
+                self.sdk.logger.debug(f'管线声明推送暂不可达 target={domain} err={error}',
                                       layer='PIPELINES', component='Registry')
 
     async def consumer_ready(self, msg):
@@ -374,8 +374,8 @@ class PipelineDomain:
                 misses += 1
                 if misses >= _ENGINE_FAILURE_LIMIT:
                     await self._apply_engine_state(None, None, set())
-                    self.sdk.logger.warning('engines 连续探测失败，撤销依赖引擎的管线处理器: %s', error,
-                                            layer='PIPELINES', component='Registry')
+                    self.sdk.logger.warn(f'engines 连续探测失败，撤销依赖引擎的管线处理器: {error}',
+                                         layer='PIPELINES', component='Registry')
             await asyncio.sleep(_ENGINE_PROBE_INTERVAL_SEC)
 
     async def close(self):

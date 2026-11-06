@@ -26,7 +26,7 @@ class RunContext:
             pipeline_id=item.pipeline, execution_id=item.message_id)
 
     async def _validate_dispatch(self):
-        latest = await self.sdk.storage_query_async(domain='scheduler', category='scheduler_jobs',
+        latest = await self.sdk.storage_query(domain='scheduler', category='scheduler_jobs',
             filter={'job_id': self.item.job_id}, limit=1)
         if not latest['items']:
             raise ValueError('拒绝陈旧执行请求：任务不存在')

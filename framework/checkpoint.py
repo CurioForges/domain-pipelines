@@ -12,7 +12,7 @@ def record_id(job_id):
 
 
 async def query_rows(sdk, job_id):
-    result = await sdk.storage_query_async(category=CATEGORY, filter={'job_id': job_id}, limit=10000)
+    result = await sdk.storage_query(category=CATEGORY, filter={'job_id': job_id}, limit=10000)
     if len(result['items']) >= 10000:
         raise RuntimeError('检查点查询窗口已满')
     return result['items']
@@ -48,7 +48,7 @@ class CheckpointStore:
     async def _write(self, data):
         candidate = copy.deepcopy(data)
         candidate['updated_at'] = time.time()
-        await self.sdk.storage_insert_async(self.record_id, CATEGORY, candidate, upsert=True)
+        await self.sdk.storage_insert(self.record_id, CATEGORY, candidate, upsert=True)
         self.snapshot = candidate
 
     def load(self, index, step_key, source):
@@ -79,5 +79,5 @@ async def clear_checkpoint(sdk, job_id, *, execution_id=None):
     if execution_id is not None and any(row['data'].get('execution_id') != execution_id for row in rows):
         return {'deleted_checkpoints': 0, 'stale': True}
     for row in rows:
-        await sdk.storage_delete_async(record_id=row['record_id'])
+        await sdk.storage_delete(record_id=row['record_id'])
     return {'deleted_checkpoints': len(rows)}
