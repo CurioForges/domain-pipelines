@@ -10,7 +10,6 @@ from .execution import SerialExecutor
 from .execution_records import ExecutionRecords
 from .checkpoint_views import checkpoint_summaries
 from .framework.checkpoint import clear_checkpoint
-from .framework.logging import bind as bind_pipeline_logger
 
 _ENGINE_PROBE_INTERVAL_SEC = 5
 _ENGINE_FAILURE_LIMIT = 4
@@ -19,7 +18,6 @@ _ENGINE_FAILURE_LIMIT = 4
 class PipelineDomain:
     def __init__(self):
         self.sdk = AtelierDomain('pipelines')
-        bind_pipeline_logger(self.sdk)
         self.pipelines = discover()
         self.executor = SerialExecutor()
         self.records = ExecutionRecords(self.sdk)

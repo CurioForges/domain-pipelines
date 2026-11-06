@@ -161,16 +161,15 @@ class BaseTask:
     def _banner_start(self, label: str) -> None:
         import time
 
-        from .logging import logger
         self._task_start = time.monotonic()
-        logger.info("任务 ▶ %s  [运行中]", label, layer="TASK", component=type(self).__name__)
+        # 任务横幅不再写日志：BaseTask 没有 SDK 引用，内核日志由调用方按域记录。
 
     def _banner_done(self, label: str) -> None:
         """任务正常结束封口横幅行([运行中] → [完成 Xs])。"""
         import time
         elapsed = time.monotonic() - getattr(self, "_task_start", time.monotonic())
         es = f"{int(elapsed // 60)}m{int(elapsed % 60)}s" if elapsed >= 60 else f"{elapsed:.1f}s"
-        logger.info("任务 ▶ %s  [完成 %s]", label, es, layer="TASK", component=type(self).__name__)
+        _ = es  # 耗时保留在快照里，不再单独写日志
 
     # ── 公开接口 ──────────────────────────────────────────────────────────
 
