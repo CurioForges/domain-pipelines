@@ -254,6 +254,7 @@ class PipelineDomain:
         return task
 
     async def _push_snapshot(self, target_domain):
+        await self._sync_owner_epoch()
         if self.registry is None or self.owner_epoch is None:
             raise RuntimeError('管线声明尚未初始化')
         return (await self.sdk.request(
@@ -275,8 +276,21 @@ class PipelineDomain:
                 self.sdk.logger.debug(f'管线声明推送暂不可达 target={domain} err={error}',
                                       layer='PIPELINES', component='Registry')
 
+    async def _sync_owner_epoch(self) -> None:
+        """滚动更新的候选实例可能在晋升前读到自己旧的 instance_id；每次对外推送前校准一次。"""
+        try:
+            epoch = await self._runtime_epoch()
+        except Exception:  # noqa: BLE001 - 校准失败就沿用已缓存的值
+            return
+        if epoch == self.owner_epoch:
+            return
+        self.owner_epoch = epoch
+        if self.registry is None:
+            self._refresh_registry()
+
     async def consumer_ready(self, msg):
         """消费域完成启动或恢复后，请求重放当前完整管线声明。"""
+        await self._sync_owner_epoch()
         consumer_epoch = msg.data.get('consumer_epoch')
         self._epoch_number(consumer_epoch, 'consumer_epoch')
         if not self.ready:
