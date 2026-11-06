@@ -10,6 +10,7 @@ from .execution import SerialExecutor
 from .execution_records import ExecutionRecords
 from .checkpoint_views import checkpoint_summaries
 from .framework.checkpoint import clear_checkpoint
+from .framework.logging import bind as bind_pipeline_logger
 
 _ENGINE_PROBE_INTERVAL_SEC = 5
 _ENGINE_FAILURE_LIMIT = 4
@@ -17,10 +18,8 @@ _ENGINE_FAILURE_LIMIT = 4
 
 class PipelineDomain:
     def __init__(self):
-        self.sdk = AtelierDomain(domain='pipelines')
-        from atelier_sdk import logger
-        logger.detach_console()
-        self.sdk.attach_stdlib_logging()
+        self.sdk = AtelierDomain('pipelines')
+        bind_pipeline_logger(self.sdk)
         self.pipelines = discover()
         self.executor = SerialExecutor()
         self.records = ExecutionRecords(self.sdk)
@@ -76,13 +75,13 @@ class PipelineDomain:
         return int(value)
 
     async def _runtime_epoch(self):
-        info = await self.sdk.runtime.get_domain('pipelines', timeout=5)
+        info = (await self.sdk.query_runtime(domain='pipelines')).get('domain')
         if not info or info.get('status') != 'Active':
             raise RuntimeError('Kernel Runtime 未确认 pipelines 域 Active')
         return str(self._epoch_number(str(info.get('instance_id')), 'instance_id'))
 
     async def _active_engine_epoch(self):
-        info = await self.sdk.runtime.get_domain('engines', timeout=5)
+        info = (await self.sdk.query_runtime(domain='engines')).get('domain')
         if not info or info.get('status') != 'Active':
             return None
         return str(self._epoch_number(str(info.get('instance_id')), 'engine instance_id'))
@@ -153,7 +152,7 @@ class PipelineDomain:
         return {'accepted': True, 'unchanged': False}
 
     async def _query_engine_handlers(self):
-        result = await self.sdk.query_handlers_async(domain='engines', timeout=5)
+        result = await self.sdk.query_handlers(domain='engines', include_inactive=False)
         routes = result.get('routes', []) if isinstance(result, dict) else []
         return {route.split('.', 1)[1] for route in routes
                 if isinstance(route, str) and route.startswith('engines.') and '.' in route}
@@ -168,7 +167,7 @@ class PipelineDomain:
                 return False
             for name in desired:
                 self.sdk.handler(name)(self.pipeline_handlers[name])
-            descriptions = getattr(self.sdk, '_handler_docs', {})
+            descriptions = getattr(self.sdk, '_descriptions', {})
             await self.sdk.request('kernel.registry', 'UnregisterHandlers',
                                    params={}, data={}, timeout=10)
             handler_names = sorted(set(self.static_handler_names) | desired)
@@ -194,7 +193,7 @@ class PipelineDomain:
                 raise
             for name in previous - desired:
                 self.sdk._handlers.pop(name, None)
-                self.sdk._handler_docs.pop(name, None)
+                self.sdk._descriptions.pop(name, None)
             return True
 
     async def _apply_engine_state(self, owner_epoch, capabilities, handlers):
@@ -266,7 +265,7 @@ class PipelineDomain:
         ))['data']
 
     async def _push_registry_to_available(self):
-        handlers = await self.sdk.query_handlers_async()
+        handlers = await self.sdk.query_handlers()
         consumers = {item['target'].split('.', 1)[0] for item in handlers.get('handlers', [])
                      if item.get('target', '').endswith('.pipeline_registry_update')}
         for domain in sorted(consumers):

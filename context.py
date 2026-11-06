@@ -5,13 +5,14 @@ from .execution import PipelineCancelled
 from .engine_values import EngineValues
 from .execution_records import ExecutionRecords
 from .framework.checkpoint import CheckpointStore
+from .framework.logging import logger
 
 
 async def report_progress(sdk,item,attempt,progress,message):
     if item.cancel.is_set() or item.status != 'running' or item.attempt != attempt:
         return {'data': {'ignored': True}}
     item.progress = float(progress)
-    sdk.logger.progress(message,key=f'pipeline:{item.job_id}',frac=item.progress)
+    logger.progress(message,key=f'pipeline:{item.job_id}',frac=item.progress)
     return await sdk.request('scheduler.progress','Volatile',data={'job_id':item.job_id,'attempt':attempt,
         'percent':float(progress)*100,'message':message[:128]})
 
@@ -61,7 +62,7 @@ class RunContext:
             'failed': '管线失败',
             'cancelled': '管线已取消',
         }[state]
-        self.sdk.logger.progress(
+        logger.progress(
             message,
             key=f'pipeline:{self.item.job_id}',
             frac=self.item.progress,
