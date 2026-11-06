@@ -298,10 +298,12 @@ class PipelineDomain:
         return await self._push_snapshot(msg.source_domain)
 
     def describe(self, msg):
-        """仅供诊断读取当前完整管线声明；消费者使用 Durable owner push。"""
-        if self.registry is None:
-            return {'pipelines': []}
-        return {'pipelines': copy.deepcopy(self.registry)}
+        """读取当前完整管线声明：消费者观察到本域上线后直接取值，后续变更仍走 Durable push。"""
+        return {
+            'pipelines': copy.deepcopy(self.registry or []),
+            'owner_epoch': self.owner_epoch,
+            'revision': self.revision if self.registry is not None else 0,
+        }
 
     async def validate(self, msg):
         """使用本域实际管线的参数规则进行规范化，不在 SDK 中增加业务门槛。"""
