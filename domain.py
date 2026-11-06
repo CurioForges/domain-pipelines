@@ -11,9 +11,6 @@ from .execution_records import ExecutionRecords
 from .checkpoint_views import checkpoint_summaries
 from .framework.checkpoint import clear_checkpoint
 
-_ENGINE_PROBE_INTERVAL_SEC = 5
-_ENGINE_FAILURE_LIMIT = 4
-_ENGINE_SNAPSHOT_GRACE = 3
 
 
 class PipelineDomain:
@@ -32,12 +29,10 @@ class PipelineDomain:
         self.engine_revision = 0
         self.engine_capabilities = None
         self.engine_handlers = set()
-        self.engine_snapshot_misses = 0
         self.active_pipeline_handlers = set()
         self.registered_pipeline_handlers = set()
         self.pipeline_handlers = {}
         self.handler_update_lock = asyncio.Lock()
-        self.watch_task = None
         self.background_tasks = set()
         for name in ('ping', 'describe', 'consumer_ready', 'engine_capability_snapshot',
                      'inspect', 'cancel', 'validate','engine_progress','cleanup'):
@@ -207,34 +202,6 @@ class PipelineDomain:
             self._schedule_registry_push('pipeline-registry-capability-update')
         return changed or routes_changed
 
-    async def _refresh_engine_state(self):
-        runtime_epoch = await self._active_engine_epoch()
-        if runtime_epoch is None:
-            await self._apply_engine_state(None, None, set())
-            return False
-        ping = (await self.sdk.request('engines.ping', 'Ephemeral', timeout=5))['data']
-        if not ping.get('ready') or ping.get('owner_epoch') != runtime_epoch:
-            await self._apply_engine_state(None, None, set())
-            return False
-        epoch = self._epoch_number(ping.get('owner_epoch'), 'engine ping owner_epoch')
-        revision = ping.get('revision')
-        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
-            raise ValueError('engine ping revision 无效')
-        snapshot_matches = (self.engine_owner_epoch == runtime_epoch
-                            and self.engine_revision == revision
-                            and self.engine_capabilities is not None)
-        if not snapshot_matches:
-            # 消费者不主动要：引擎域会在自己启动、以及看到本域新实例时主动推。
-            # 这里只做宽限计数，连续多次拿不到才撤销依赖引擎的处理器，避免重启瞬间抖动。
-            self.engine_snapshot_misses += 1
-            if self.engine_snapshot_misses < _ENGINE_SNAPSHOT_GRACE:
-                return False
-            await self._apply_engine_state(None, None, set())
-            return False
-        self.engine_snapshot_misses = 0
-        handlers = await self._query_engine_handlers()
-        return await self._apply_engine_state(runtime_epoch, self.engine_capabilities, handlers)
-
     async def engine_capability_snapshot(self, msg):
         """接收 engines 的 Durable 能力完整快照，并重算本域端到端管线声明。"""
         # Reject delayed capability declarations from an obsolete engine generation.
@@ -375,7 +342,6 @@ class PipelineDomain:
         await self.records.recover(self.owner_epoch)
         await self._apply_engine_state(None, None, set())
         self.ready = True
-        self.watch_task = asyncio.create_task(self._engine_health_loop(), name='engine-health-watch')
         # 消费者只负责接收：它们重启后不会来问，这里监听域状态事件补推一次。
         try:
             await self.sdk.subscribe_observer()
@@ -394,6 +360,18 @@ class PipelineDomain:
         task = asyncio.create_task(self._push_to_reconnected(domains), name='pipeline-registry-consumer-sync')
         self.background_tasks.add(task)
         task.add_done_callback(self.background_tasks.discard)
+        engines = next((item for item in domains if item.get('domain_id') == 'engines'), None)
+        if engines is not None and str(engines.get('status', '')).lower() != 'active':
+            task = asyncio.create_task(self._drop_engine_state(), name='pipeline-engine-offline')
+            self.background_tasks.add(task)
+            task.add_done_callback(self.background_tasks.discard)
+
+    async def _drop_engine_state(self):
+        """引擎域下线（来自域状态事件，不是轮询）：撤销依赖引擎的管线处理器。"""
+        if self.engine_capabilities is None and not self.engine_handlers:
+            return
+        self.engine_revision = 0
+        await self._apply_engine_state(None, None, set())
 
     async def _push_to_reconnected(self, domains):
         """消费者实例变化（重启/新上线）时补推一次完整声明；消费者自己不发请求。"""
@@ -418,30 +396,11 @@ class PipelineDomain:
                 self.sdk.logger.debug(f'管线声明补推失败 target={domain} err={error}',
                                       layer='PIPELINES', component='Registry')
 
-    async def _engine_health_loop(self):
-        misses = 0
-        while True:
-            try:
-                await self._refresh_engine_state()
-                misses = 0
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                misses += 1
-                if misses >= _ENGINE_FAILURE_LIMIT:
-                    await self._apply_engine_state(None, None, set())
-                    self.sdk.logger.warn(f'engines 连续探测失败，撤销依赖引擎的管线处理器: {error}',
-                                         layer='PIPELINES', component='Registry')
-            await asyncio.sleep(_ENGINE_PROBE_INTERVAL_SEC)
-
     async def close(self):
         for task in list(self.background_tasks):
             task.cancel()
         if self.background_tasks:
             await asyncio.gather(*self.background_tasks,return_exceptions=True)
-        if self.watch_task is not None:
-            self.watch_task.cancel()
-            await asyncio.gather(self.watch_task,return_exceptions=True)
         self.executor.shutdown()
         for item in list(self.executor.current.values()):
             if item.engine_message_id:
