@@ -13,6 +13,7 @@ from .framework.checkpoint import clear_checkpoint
 
 _ENGINE_PROBE_INTERVAL_SEC = 5
 _ENGINE_FAILURE_LIMIT = 4
+_ENGINE_SNAPSHOT_GRACE = 3
 
 
 class PipelineDomain:
@@ -31,6 +32,7 @@ class PipelineDomain:
         self.engine_revision = 0
         self.engine_capabilities = None
         self.engine_handlers = set()
+        self.engine_snapshot_misses = 0
         self.active_pipeline_handlers = set()
         self.registered_pipeline_handlers = set()
         self.pipeline_handlers = {}
@@ -222,14 +224,14 @@ class PipelineDomain:
                             and self.engine_revision == revision
                             and self.engine_capabilities is not None)
         if not snapshot_matches:
-            await self.sdk.request('engines.consumer_ready', 'Durable',
-                                   data={'consumer_epoch': self.owner_epoch}, timeout=15)
-            snapshot_matches = (self.engine_owner_epoch == runtime_epoch
-                                and self.engine_revision == revision
-                                and self.engine_capabilities is not None)
-        if not snapshot_matches:
+            # 消费者不主动要：引擎域会在自己启动、以及看到本域新实例时主动推。
+            # 这里只做宽限计数，连续多次拿不到才撤销依赖引擎的处理器，避免重启瞬间抖动。
+            self.engine_snapshot_misses += 1
+            if self.engine_snapshot_misses < _ENGINE_SNAPSHOT_GRACE:
+                return False
             await self._apply_engine_state(None, None, set())
             return False
+        self.engine_snapshot_misses = 0
         handlers = await self._query_engine_handlers()
         return await self._apply_engine_state(runtime_epoch, self.engine_capabilities, handlers)
 
