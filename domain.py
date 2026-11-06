@@ -26,6 +26,7 @@ class PipelineDomain:
         self.owner_epoch = None
         self.revision = 0
         self.registry = None
+        self.consumer_instances = {}
         self.engine_owner_epoch = None
         self.engine_revision = 0
         self.engine_capabilities = None
@@ -373,7 +374,47 @@ class PipelineDomain:
         await self._apply_engine_state(None, None, set())
         self.ready = True
         self.watch_task = asyncio.create_task(self._engine_health_loop(), name='engine-health-watch')
+        # 消费者只负责接收：它们重启后不会来问，这里监听域状态事件补推一次。
+        try:
+            await self.sdk.subscribe_observer()
+            self.sdk.on_observation(self._on_observation)
+        except Exception as error:  # noqa: BLE001 - 观察流不可用不阻塞启动
+            self.sdk.logger.warn(f'订阅域状态事件失败，消费者重连补推不可用: {error}',
+                                 layer='PIPELINES', component='Registry')
         self._schedule_registry_push('pipeline-registry-initial-push')
+
+    def _on_observation(self, event):
+        if not isinstance(event, dict) or event.get('message_type') != 'DomainStateSnapshot':
+            return
+        domains = (event.get('details') or {}).get('domains') or []
+        if not domains:
+            return
+        task = asyncio.create_task(self._push_to_reconnected(domains), name='pipeline-registry-consumer-sync')
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+
+    async def _push_to_reconnected(self, domains):
+        """消费者实例变化（重启/新上线）时补推一次完整声明；消费者自己不发请求。"""
+        try:
+            handlers = await self.sdk.query_handlers()
+            consumers = {item['target'].split('.', 1)[0] for item in handlers.get('handlers', [])
+                         if item.get('target', '').endswith('.pipeline_registry_update')}
+        except Exception:  # noqa: BLE001
+            return
+        active = {item.get('domain_id'): str(item.get('instance_id'))
+                  for item in domains if str(item.get('status', '')).lower() == 'active'}
+        for domain in sorted(consumers):
+            instance = active.get(domain)
+            if instance is None or self.consumer_instances.get(domain) == instance:
+                continue
+            self.consumer_instances[domain] = instance
+            try:
+                await self._push_snapshot(domain)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - 单个消费者失败不影响其它
+                self.sdk.logger.debug(f'管线声明补推失败 target={domain} err={error}',
+                                      layer='PIPELINES', component='Registry')
 
     async def _engine_health_loop(self):
         misses = 0
