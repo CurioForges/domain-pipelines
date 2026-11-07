@@ -69,6 +69,13 @@ def job_dir(job_id: str) -> Path:
     return path
 
 
+def scratch_dir(job_id: str) -> Path:
+    """任务原生临时区：域根之外（C4 允许的 temp），供只认原生目录的旧接口使用。"""
+    path = project_root() / '.work' / job_id / 'pipeline'
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def enable(sdk: Any) -> None:
     """进程内开启一次 vfs:// 拦截；暂存目录由内核注入的 ATELIER_FILES_ROOT 推导。"""
     global _enabled
@@ -88,13 +95,22 @@ def _copy_into(src: Path, virtual_path: str) -> None:
             target.write(chunk)
 
 
-async def commit(sdk: Any, job_id: str, field: str, src: Path) -> dict[str, Any]:
-    """把交付物写入 vfs（close 时自动归档），返回内核文件对象。"""
-    source = Path(src)
+async def commit(sdk: Any, job_id: str, field: str, src) -> dict[str, Any]:
+    """把交付物写入 vfs（close 时自动归档），返回内核文件对象。
+
+    ``src`` 可以是原生路径，也可以是文件对象引用（对象化步骤的返回值）。
+    """
+    logical_name = None
+    if isinstance(src, dict) and 'virtual_path' in src:
+        meta = await sdk.get_object(src['virtual_path'], src.get('owner'))
+        logical_name = Path(src['virtual_path']).name
+        source = Path(meta['physical_path'])
+    else:
+        source = Path(src)
     if not source.is_file():
         raise FileNotFoundError(f'交付物不存在: {source}')
-    name = source.name
-    if _HEX_NAME.match(source.stem) or not source.suffix:
+    name = logical_name or source.name
+    if logical_name is None and (_HEX_NAME.match(source.stem) or not source.suffix):
         name = FIELD_NAMES.get(field, name)
     virtual_path = f'jobs/{job_id}/{field}/{name}'
     _copy_into(source, f'vfs://{virtual_path}')
@@ -112,8 +128,11 @@ def commit_all(sdk: Any, job_id: str, outputs: dict[str, Any], wait) -> dict[str
         value = outputs.get(field)
         if not value:
             continue
-        path = Path(str(value))
-        if not path.is_file():
-            continue
+        if isinstance(value, dict) and 'virtual_path' in value:
+            path = value
+        else:
+            path = Path(str(value))
+            if not path.is_file():
+                continue
         objects[field] = wait(commit(sdk, job_id, field, path), 300)
     return objects
