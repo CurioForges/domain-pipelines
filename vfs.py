@@ -1,6 +1,9 @@
 """管线侧的文件对象路径（C4）。
 
 业务只处理逻辑路径：``VPath('jobs/<job>/separation/audio.wav')``。
+- VPath 的 ``as_ref()`` 固定 owner=pipelines，只适用于**本域自己创建**的对象；
+- 引擎产出物的归属域是引擎（``put`` 在调用域命名空间创建），必须使用引擎返回的文件对象，
+  不要拿本域 VPath 去 ``get``（``(owner, virtual_path)`` 才是对象身份，见宪法 C4）；
 - 传给引擎：``EngineValues`` 自动编码成 ``{owner, virtual_path}``；
 - 本地读写：``open(vpath)`` 走 SDK 的 ``vfs://`` 拦截（写走暂存区，close 时 put）；
 - 需要原生路径的库（soundfile/librosa/ffmpeg）：``ctx.native(vpath)`` 解析成物理文件。
