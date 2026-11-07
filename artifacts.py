@@ -52,12 +52,12 @@ def job_dir(job_id: str) -> Path:
 
 
 def enable(sdk: Any) -> None:
-    """进程内开启一次 ``vfs://`` 拦截；根目录必须是内核记录物理文件的位置。"""
+    """进程内开启一次 vfs:// 拦截；暂存目录由内核注入的 ATELIER_FILES_ROOT 推导。"""
     global _enabled
     if _enabled:
         return
     domain_root().mkdir(parents=True, exist_ok=True)
-    sdk.enable_file_interception(root=str(domain_root()))
+    sdk.enable_file_interception()
     _enabled = True
 
 
@@ -71,20 +71,17 @@ def _copy_into(src: Path, virtual_path: str) -> None:
 
 
 async def commit(sdk: Any, job_id: str, field: str, src: Path) -> dict[str, Any]:
-    """把一个交付物复制进存储枢纽并登记对象；返回 ``{object_id,size,...}``。"""
+    """把交付物写入 vfs（close 时自动归档），返回内核文件对象。"""
     source = Path(src)
     if not source.is_file():
         raise FileNotFoundError(f'交付物不存在: {source}')
-    virtual_path = f'vfs://jobs/{job_id}/{field}/{source.name}'
-    _copy_into(source, virtual_path)
-    object_id = sdk.file_object_id(virtual_path)
-    if not object_id:
-        raise RuntimeError(f'C4 对象未登记: {virtual_path}')
-    size = int(source.stat().st_size)
-    await sdk.request('kernel.storage', 'StorageObjectCommit',
-                      {'object_id': object_id, 'size': size}, timeout=30)
-    return {'field': field, 'name': source.name, 'object_id': object_id,
-            'virtual_path': virtual_path, 'size': size, 'legacy_path': str(source)}
+    virtual_path = f'jobs/{job_id}/{field}/{source.name}'
+    _copy_into(source, f'vfs://{virtual_path}')
+    meta = dict(await sdk.get_object(virtual_path))
+    meta['field'] = field
+    meta['name'] = source.name
+    meta['legacy_path'] = str(source)
+    return meta
 
 
 def commit_all(sdk: Any, job_id: str, outputs: dict[str, Any], wait) -> dict[str, dict[str, Any]]:
