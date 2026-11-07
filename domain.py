@@ -338,6 +338,8 @@ class PipelineDomain:
         return (await report_progress(self.sdk,item,item.attempt,msg.data['fraction'],msg.data['message']))['data']
 
     async def boot(self):
+        from domains.pipelines import artifacts
+        artifacts.enable(self.sdk)
         self.owner_epoch = await self._runtime_epoch()
         await self.records.recover(self.owner_epoch)
         await self._apply_engine_state(None, None, set())
