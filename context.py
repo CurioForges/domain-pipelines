@@ -45,7 +45,8 @@ async def report_progress(sdk,item,attempt,progress,message):
         return {'data': {'ignored': True}}
     item.progress = float(progress)
     sdk.logger.info(message, ephemeral=True, layer='PIPELINE',
-                    key=f'pipeline:{item.job_id}', frac=item.progress)
+                    component=item.pipeline, key=f'pipeline:{item.message_id}',
+                    frac=item.progress)
     return await sdk.request('scheduler.progress','Volatile',data={'job_id':item.job_id,'attempt':attempt,
         'percent':float(progress)*100,'message':message[:128]})
 
@@ -104,7 +105,8 @@ class RunContext:
             message,
             ephemeral=True,
             layer='PIPELINE',
-            key=f'pipeline:{self.item.job_id}',
+            component=self.item.pipeline,
+            key=f'pipeline:{self.item.message_id}',
             frac=self.item.progress,
             state=state,
         )
