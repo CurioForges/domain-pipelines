@@ -163,7 +163,7 @@ class RunContext:
             self.unlink(source)
         return target_vp
 
-    def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, progress=None, timeout=None):
+    def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, timeout=None):
         """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""
         async def invoke():
             if self.cancelled:
@@ -172,9 +172,7 @@ class RunContext:
                 'op': 'batch' if batch is not None else 'infer',
                 'job_id': self.item.job_id, 'attempt': self.attempt, 'step': step,
                 'kwargs': self.values.encode(kwargs or {}), 'init': self.values.encode(init or {}),
-                'args': self.values.encode(args or []), 'collect_errors': bool(collect_errors),
-                'progress': {'target':'pipelines.engine_progress','start':progress[0],'end':progress[1]}
-                            if progress is not None else None}
+                'args': self.values.encode(args or []), 'collect_errors': bool(collect_errors)}
             if batch is not None:
                 payload['items'] = self.values.encode(batch)
             mid = await self.sdk.send(target, 'Durable', data=payload, timeout=30)

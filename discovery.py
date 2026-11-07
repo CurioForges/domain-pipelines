@@ -9,7 +9,7 @@ def discover():
         module = importlib.import_module(f'{__package__}.definitions.{path.parent.name}.pipeline')
         declaration = dict(module.DEFINITION)
         name = declaration['id']
-        if not isinstance(name, str) or not name or '.' in name or name in {'ping', 'describe', 'inspect', 'cancel', 'validate','engine_progress','cleanup'}:
+        if not isinstance(name, str) or not name or '.' in name or name in {'ping', 'describe', 'inspect', 'cancel', 'validate','cleanup'}:
             raise ValueError(f'非法管线处理器名: {name!r}')
         if name in found:
             raise ValueError(f'重复管线处理器: {name}')

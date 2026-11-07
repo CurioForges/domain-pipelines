@@ -4,7 +4,7 @@ import copy
 import importlib
 import logging
 from atelier_sdk import AtelierDomain
-from .context import RunContext, report_progress
+from .context import RunContext
 from .discovery import discover
 from .execution import SerialExecutor
 from .execution_records import ExecutionRecords
@@ -35,7 +35,7 @@ class PipelineDomain:
         self.handler_update_lock = asyncio.Lock()
         self.background_tasks = set()
         for name in ('ping', 'describe', 'consumer_ready', 'engine_capability_snapshot',
-                     'inspect', 'cancel', 'validate','engine_progress','cleanup'):
+                     'inspect', 'cancel', 'validate','cleanup'):
             self.sdk.handler(name)(getattr(self, name))
         for name, (_, run) in self.pipelines.items():
             self.register(name, run)
@@ -329,13 +329,6 @@ class PipelineDomain:
                     raise ValueError('成功清理缺少对应管线成功执行记录')
             return await clear_checkpoint(self.sdk, job_id, execution_id=execution_id)
         finally:self.cleaning.discard(job_id)
-
-    async def engine_progress(self,msg):
-        """接收 engines 当前调用的逐项进度；按内核 message_id 与 attempt 拒绝迟到消息。"""
-        item=self.executor.current.get(msg.data['job_id'])
-        if item is None or item.engine_message_id!=msg.data['message_id'] or item.attempt!=msg.data['attempt']:
-            return {'ignored':True}
-        return (await report_progress(self.sdk,item,item.attempt,msg.data['fraction'],msg.data['message']))['data']
 
     async def boot(self):
         from domains.pipelines import artifacts
