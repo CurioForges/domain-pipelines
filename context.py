@@ -86,6 +86,11 @@ class RunContext:
         return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(timeout)
 
     @property
+    def progress_key(self):
+        """当前管线执行的聚合卡 key（job 的一次 execution）。"""
+        return f'pipeline:{self.item.message_id}'
+
+    @property
     def cancelled(self):
         return self.item.cancel.is_set()
 

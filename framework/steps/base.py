@@ -113,6 +113,10 @@ class StepContext:
         self._task_ctx.update(progress=global_progress, message=message)
 
     @property
+    def progress_key(self) -> str:
+        return self._task_ctx.progress_key
+
+    @property
     def cancelled(self) -> bool:
         """父任务是否已请求取消。"""
         return self._task_ctx.cancelled
