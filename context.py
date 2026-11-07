@@ -138,7 +138,7 @@ class RunContext:
         """把 source 对象复制成 target 对象并删除 source（同卷没有内核 rename）。"""
         from .vfs import to_vpath
         target_vp = to_vpath(target)
-        target_vp.write_bytes(to_vpath(source).read_bytes())
+        target_vp.write_bytes(self.native(source).read_bytes())
         if to_vpath(source).virtual_path != target_vp.virtual_path:
             self.unlink(source)
         return target_vp
