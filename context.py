@@ -96,6 +96,11 @@ class RunContext:
                     await self.sdk.request('engines.cancel', 'Durable', data={'call_id': mid})
                 if self.cancelled:
                     raise PipelineCancelled('管线已取消') from exc
+                # 把引擎回执里的错误细节带出来，否则任务只会显示 execution_failed。
+                detail = getattr(exc, 'data', None)
+                if getattr(exc, 'status', None) == 'execution_failed' and detail:
+                    reason = detail.get('reason') or detail.get('error') if isinstance(detail, dict) else detail
+                    raise RuntimeError(f'{target} 执行失败: {reason}') from exc
                 raise
             finally:
                 self.sdk.forget_result(mid)
