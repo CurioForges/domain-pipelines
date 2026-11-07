@@ -117,3 +117,39 @@ def to_vpath(value) -> VPath:
 def to_path(meta: dict) -> Path:
     """文件对象元数据 → 物理路径（本地库/ffmpeg 用）。"""
     return Path(meta['physical_path'])
+
+
+class VfsOps:
+    """把逻辑路径的本地读写包装成可注入的回调（渲染单元用，不碰内核细节）。"""
+
+    def __init__(self, ctx) -> None:
+        self._ctx = ctx
+
+    def native(self, value):
+        return self._ctx.native(value)
+
+    def exists(self, value):
+        from pathlib import Path
+        if isinstance(value, (str, Path)) and not str(value).startswith('vfs://'):
+            candidate = Path(str(value))
+            if candidate.is_absolute() and candidate.exists():
+                return True
+        return self._ctx.exists(value)
+
+    def unlink(self, value):
+        return self._ctx.unlink(value)
+
+    def read_wav(self, value):
+        import soundfile as sf
+        return sf.read(str(self._ctx.native(value)), dtype="float32", always_2d=True)[0]
+
+    def write_wav(self, value, data, sr):
+        import io
+        import soundfile as sf
+        buffer = io.BytesIO()
+        sf.write(buffer, data, int(sr), format="WAV")
+        self._ctx.path(value).write_bytes(buffer.getvalue())
+
+    def info(self, value):
+        import soundfile as sf
+        return sf.info(str(self._ctx.native(value)))

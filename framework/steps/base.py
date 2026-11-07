@@ -164,6 +164,12 @@ class StepContext:
     def replace(self, source, target):
         return self._task_ctx.replace(source, target)
 
+    def copy(self, source, target):
+        return self._task_ctx.copy(source, target)
+
+    def vfs_ops(self):
+        return self._task_ctx.vfs_ops()
+
     @property
     def dirs(self) -> dict[str, Path]:
         """管线工作目录映射（final / segments / asr 等）。"""
