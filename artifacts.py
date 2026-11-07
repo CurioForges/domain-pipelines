@@ -29,6 +29,24 @@ ARTIFACT_FIELDS = (
     'energy',
 )
 
+#: 交付物在索引里的逻辑文件名（源是 C4 对象物理路径时用它还原后缀，file_type 才能按后缀映射）。
+FIELD_NAMES = {
+    'final_video': 'final.mp4',
+    'orig_video': 'orig.mp4',
+    'target_subtitle': 'target.srt',
+    'source_subtitle': 'source.srt',
+    'orig_target_subtitle': 'target_orig.srt',
+    'orig_source_subtitle': 'source_orig.srt',
+    'cover_image': 'cover.jpg',
+    'cover_image_4_3': 'cover_4_3.jpg',
+    'cover_image_1_1': 'cover_1_1.jpg',
+    'cover_image_3_4': 'cover_3_4.jpg',
+    'orig_cover': 'cover.jpg',
+    'energy': 'energy.json',
+}
+
+_HEX_NAME = __import__('re').compile(r'^[0-9a-f]{32}$')
+
 _enabled = False
 
 
@@ -75,11 +93,14 @@ async def commit(sdk: Any, job_id: str, field: str, src: Path) -> dict[str, Any]
     source = Path(src)
     if not source.is_file():
         raise FileNotFoundError(f'交付物不存在: {source}')
-    virtual_path = f'jobs/{job_id}/{field}/{source.name}'
+    name = source.name
+    if _HEX_NAME.match(source.stem) or not source.suffix:
+        name = FIELD_NAMES.get(field, name)
+    virtual_path = f'jobs/{job_id}/{field}/{name}'
     _copy_into(source, f'vfs://{virtual_path}')
     meta = dict(await sdk.get_object(virtual_path))
     meta['field'] = field
-    meta['name'] = source.name
+    meta['name'] = name
     meta['legacy_path'] = str(source)
     return meta
 
