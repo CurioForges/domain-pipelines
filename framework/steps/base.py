@@ -128,6 +128,11 @@ class StepContext:
     def has(self, key: str) -> bool:
         return self._store.has(key)
 
+    @property
+    def sdk(self):
+        """步骤使用的域 SDK：与 RunContext 同一个实例，日志/引擎调用都从这里走。"""
+        return self._task_ctx.sdk
+
     def call_engine(self,target,*,step,kwargs=None,init=None,args=None,batch=None,parallel=False,collect_errors=False,progress=None,timeout=None):
         """通过管线域自己的 SDK 连接调用引擎处理器。"""
         mapped=tuple(self._p0+value*(self._p1-self._p0) for value in progress) if progress is not None else None
