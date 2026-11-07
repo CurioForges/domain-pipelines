@@ -102,6 +102,47 @@ class RunContext:
                                       {'virtual_path': virtual_path, 'owner': owner}, None, 30)
         return Path(meta['physical_path'])
 
+    def exists(self, value):
+        """逻辑路径是否存在（同步内核查询）。"""
+        from .vfs import is_ref, to_vpath
+        owner = value['owner'] if is_ref(value) else 'pipelines'
+        virtual_path = to_vpath(value).virtual_path
+        try:
+            self.sdk._sync_request('kernel.storage', 'StorageObjectGet',
+                                   {'virtual_path': virtual_path, 'owner': owner}, None, 30)
+            return True
+        except Exception:
+            return False
+
+    def stat(self, value):
+        """逻辑路径 → 文件对象元数据。"""
+        from .vfs import is_ref, to_vpath
+        owner = value['owner'] if is_ref(value) else 'pipelines'
+        virtual_path = to_vpath(value).virtual_path
+        return self.sdk._sync_request('kernel.storage', 'StorageObjectGet',
+                                      {'virtual_path': virtual_path, 'owner': owner}, None, 30)
+
+    def unlink(self, value):
+        """删除对象（逻辑路径）。"""
+        from .vfs import is_ref, to_vpath
+        owner = value['owner'] if is_ref(value) else 'pipelines'
+        virtual_path = to_vpath(value).virtual_path
+        try:
+            self.sdk._sync_request('kernel.storage', 'StorageObjectDelete',
+                                   {'virtual_path': virtual_path, 'owner': owner}, None, 30)
+        except Exception:
+            return False
+        return True
+
+    def replace(self, source, target):
+        """把 source 对象复制成 target 对象并删除 source（同卷没有内核 rename）。"""
+        from .vfs import to_vpath
+        target_vp = to_vpath(target)
+        target_vp.write_bytes(to_vpath(source).read_bytes())
+        if to_vpath(source).virtual_path != target_vp.virtual_path:
+            self.unlink(source)
+        return target_vp
+
     def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, progress=None, timeout=None):
         """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""
         async def invoke():

@@ -152,6 +152,18 @@ class StepContext:
     def native(self, value):
         return self._task_ctx.native(value)
 
+    def exists(self, value):
+        return self._task_ctx.exists(value)
+
+    def stat(self, value):
+        return self._task_ctx.stat(value)
+
+    def unlink(self, value):
+        return self._task_ctx.unlink(value)
+
+    def replace(self, source, target):
+        return self._task_ctx.replace(source, target)
+
     @property
     def dirs(self) -> dict[str, Path]:
         """管线工作目录映射（final / segments / asr 等）。"""
