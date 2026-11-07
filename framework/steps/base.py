@@ -167,6 +167,9 @@ class StepContext:
     def copy(self, source, target):
         return self._task_ctx.copy(source, target)
 
+    def scratch(self, name: str):
+        return self._task_ctx.scratch(name)
+
     def vfs_ops(self):
         return self._task_ctx.vfs_ops()
 

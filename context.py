@@ -134,6 +134,15 @@ class RunContext:
             return False
         return True
 
+    def scratch(self, name: str):
+        """任务级临时目录（域根之外，C4 允许的 temp）；用于只认原生目录的第三方库。"""
+        import os
+        from pathlib import Path
+        project_root = Path(os.environ.get('ATELIER_PROJECT_ROOT') or 'data').resolve()
+        path = project_root / '.work' / self.item.job_id / str(name).strip('/')
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def copy(self, source, target):
         """把 source 对象复制一份到 target 对象（保留 source）。"""
         from .vfs import to_vpath
