@@ -7,6 +7,39 @@ from .execution_records import ExecutionRecords
 from .framework.checkpoint import CheckpointStore
 
 
+class _PipelineLogger:
+    """管线任务日志：自动挂到当前 execution 的聚合卡，并补齐 PIPELINE 层。"""
+
+    def __init__(self, logger, execution_id):
+        self._logger = logger
+        self._execution_id = execution_id
+
+    def _emit(self, method, message, fields):
+        fields.setdefault('layer', 'PIPELINE')
+        fields.setdefault('phase', f'scope:step:{self._execution_id}')
+        getattr(self._logger, method)(message, **fields)
+
+    def debug(self, message, **fields): self._emit('debug', message, fields)
+    def info(self, message, **fields): self._emit('info', message, fields)
+    def warn(self, message, **fields): self._emit('warn', message, fields)
+    def error(self, message, **fields): self._emit('error', message, fields)
+
+
+class _PipelineSDK:
+    """委托真 SDK，只把 logger 换成管线任务作用域的包装。"""
+
+    def __init__(self, sdk, execution_id):
+        self._sdk = sdk
+        self._logger = _PipelineLogger(sdk.logger, execution_id)
+
+    def __getattr__(self, name):
+        return getattr(self._sdk, name)
+
+    @property
+    def logger(self):
+        return self._logger
+
+
 async def report_progress(sdk,item,attempt,progress,message):
     if item.cancel.is_set() or item.status != 'running' or item.attempt != attempt:
         return {'data': {'ignored': True}}
@@ -19,7 +52,7 @@ async def report_progress(sdk,item,attempt,progress,message):
 
 class RunContext:
     def __init__(self, sdk, item, loop, attempt, owner_epoch=None):
-        self.sdk, self.item, self.loop, self.attempt = sdk, item, loop, attempt
+        self.sdk, self.item, self.loop, self.attempt = _PipelineSDK(sdk, item.message_id), item, loop, attempt
         self.values = EngineValues()
         self.owner_epoch = owner_epoch
         self.records = ExecutionRecords(sdk)
@@ -42,6 +75,8 @@ class RunContext:
     async def started(self):
         await self._validate_dispatch()
         await self.records.update(self.item, status='running', started_at=time.time())
+        self.sdk.logger.info(f'管线开始 {self.item.pipeline}', component=self.item.pipeline,
+                             phase=f'call:start:{self.item.message_id}')
 
     async def completed(self, outcome, result, error):
         await self.records.update(self.item, status=outcome, output=result, error=error, finished_at=time.time())
@@ -62,6 +97,9 @@ class RunContext:
             'failed': '管线失败',
             'cancelled': '管线已取消',
         }[state]
+        phase = {'completed': 'finish', 'failed': 'fail', 'cancelled': 'cancel'}[state]
+        self.sdk.logger.info(message, component=self.item.pipeline,
+                             phase=f'call:{phase}:{self.item.message_id}')
         self.sdk.logger.info(
             message,
             ephemeral=True,
