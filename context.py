@@ -71,6 +71,37 @@ class RunContext:
             state=state,
         )
 
+    # ── C4 文件对象 ───────────────────────────────────────────────────────
+    def vdir(self, name):
+        """本任务的工作子目录（逻辑路径，不是原生目录）。"""
+        from .vfs import VPath
+        return VPath(f'jobs/{self.item.job_id}/{str(name).strip("/")}')
+
+    def path(self, value):
+        """VPath / 文件对象引用 / 逻辑路径 → VPath。"""
+        from .vfs import to_vpath
+        return to_vpath(value)
+
+    def ref(self, value):
+        """逻辑路径 → 文件对象引用（``{owner, virtual_path}``）。"""
+        return self.path(value).as_ref()
+
+    def native(self, value):
+        """逻辑路径 → 物理路径（soundfile/librosa/ffmpeg 等本地库用）。"""
+        from pathlib import Path
+        from .vfs import is_ref, to_vpath
+        if isinstance(value, Path):
+            return value
+        if isinstance(value, str) and not value.startswith('vfs://') and '/' not in value[:1]:
+            candidate = Path(value)
+            if candidate.exists():
+                return candidate
+        owner = value['owner'] if is_ref(value) else 'pipelines'
+        virtual_path = to_vpath(value).virtual_path
+        meta = self.sdk._sync_request('kernel.storage', 'StorageObjectGet',
+                                      {'virtual_path': virtual_path, 'owner': owner}, None, 30)
+        return Path(meta['physical_path'])
+
     def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, progress=None, timeout=None):
         """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""
         async def invoke():

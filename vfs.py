@@ -1,0 +1,116 @@
+"""管线侧的文件对象路径（C4）。
+
+业务只处理逻辑路径：``VPath('jobs/<job>/separation/audio.wav')``。
+- 传给引擎：``EngineValues`` 自动编码成 ``{owner, virtual_path}``；
+- 本地读写：``open(vpath)`` 走 SDK 的 ``vfs://`` 拦截（写走暂存区，close 时 put）；
+- 需要原生路径的库（soundfile/librosa/ffmpeg）：``ctx.native(vpath)`` 解析成物理文件。
+"""
+from __future__ import annotations
+
+import builtins
+from pathlib import Path
+
+
+OWNER = 'pipelines'
+
+
+class VPath:
+    """逻辑路径值对象；不做内核 IO，内核查询由 RunContext 负责。"""
+
+    __slots__ = ('virtual_path',)
+
+    def __init__(self, virtual_path: str) -> None:
+        self.virtual_path = str(virtual_path).strip('/')
+
+    # ── 路径运算 ──────────────────────────────────────────────────────────
+    def __truediv__(self, name: str) -> 'VPath':
+        return VPath(f'{self.virtual_path}/{str(name).strip("/")}')
+
+    def __str__(self) -> str:
+        return self.virtual_path
+
+    def __repr__(self) -> str:
+        return f'VPath({self.virtual_path!r})'
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, VPath):
+            return self.virtual_path == other.virtual_path
+        if isinstance(other, str):
+            return self.virtual_path == other.strip('/')
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(self.virtual_path)
+
+    @property
+    def name(self) -> str:
+        return self.virtual_path.rsplit('/', 1)[-1]
+
+    @property
+    def stem(self) -> str:
+        name = self.name
+        return name.rsplit('.', 1)[0] if '.' in name else name
+
+    @property
+    def suffix(self) -> str:
+        name = self.name
+        return ('.' + name.rsplit('.', 1)[1]) if '.' in name else ''
+
+    @property
+    def suffixes(self) -> list[str]:
+        name = self.name
+        return ['.' + part for part in name.split('.')[1:]] if '.' in name else []
+
+    @property
+    def parent(self) -> 'VPath':
+        return VPath(self.virtual_path.rsplit('/', 1)[0] if '/' in self.virtual_path else '')
+
+    def with_suffix(self, suffix: str) -> 'VPath':
+        parent = self.parent
+        stem = self.stem
+        return (parent / (stem + suffix)) if parent.virtual_path else VPath(stem + suffix)
+
+    # ── 文件对象 ──────────────────────────────────────────────────────────
+    def as_ref(self) -> dict[str, str]:
+        return {'owner': OWNER, 'virtual_path': self.virtual_path}
+
+    def open(self, mode: str = 'rb', **kwargs):
+        """``open(vpath)``：读写都走 SDK 的 vfs 拦截。"""
+        return builtins.open(f'vfs://{self.virtual_path}', mode, **kwargs)
+
+    def read_text(self, encoding: str = 'utf-8') -> str:
+        with self.open('r', encoding=encoding) as handle:
+            return handle.read()
+
+    def write_text(self, text: str, encoding: str = 'utf-8') -> int:
+        with self.open('w', encoding=encoding) as handle:
+            return handle.write(text)
+
+    def read_bytes(self) -> bytes:
+        with self.open('rb') as handle:
+            return handle.read()
+
+    def write_bytes(self, data: bytes) -> int:
+        with self.open('wb') as handle:
+            return handle.write(data)
+
+
+def is_ref(value) -> bool:
+    return isinstance(value, dict) and isinstance(value.get('owner'), str) and isinstance(value.get('virtual_path'), str)
+
+
+def to_vpath(value) -> VPath:
+    """接受 VPath / 文件对象引用 / ``vfs://`` 或裸逻辑路径。"""
+    if isinstance(value, VPath):
+        return value
+    if is_ref(value):
+        return VPath(value['virtual_path'])
+    text = str(value)
+    if text.startswith('vfs://'):
+        text = text[len('vfs://'):]
+    return VPath(text)
+
+
+def to_path(meta: dict) -> Path:
+    """文件对象元数据 → 物理路径（本地库/ffmpeg 用）。"""
+    return Path(meta['physical_path'])

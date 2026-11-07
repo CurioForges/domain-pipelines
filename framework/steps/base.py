@@ -138,6 +138,20 @@ class StepContext:
         mapped=tuple(self._p0+value*(self._p1-self._p0) for value in progress) if progress is not None else None
         return self._task_ctx.call_engine(target,step=step,kwargs=kwargs,init=init,args=args,batch=batch,parallel=parallel,collect_errors=collect_errors,progress=mapped,timeout=timeout)
 
+    # ── C4 文件对象（委托给 RunContext）────────────────────────────────
+    def vdir(self, name: str):
+        """本任务工作子目录的逻辑路径。"""
+        return self._task_ctx.vdir(name)
+
+    def path(self, value):
+        return self._task_ctx.path(value)
+
+    def ref(self, value):
+        return self._task_ctx.ref(value)
+
+    def native(self, value):
+        return self._task_ctx.native(value)
+
     @property
     def dirs(self) -> dict[str, Path]:
         """管线工作目录映射（final / segments / asr 等）。"""

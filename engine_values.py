@@ -10,6 +10,9 @@ class EngineValues:
 
     def encode(self, value):
         import numpy as np
+        from .vfs import VPath
+        if isinstance(value, VPath):
+            return value.as_ref()
         if isinstance(value, np.ndarray):
             self.inputs.mkdir(parents=True, exist_ok=True)
             path = self.inputs / (uuid4().hex + '.npy')
