@@ -250,7 +250,11 @@ class RunContext:
                 self.sdk.logger.warn(f'引擎会话卸载失败 {target}: {exc}', layer='PIPELINE')
 
     def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, timeout=None):
-        """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""
+        """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定；parallel 仅为兼容旧调用点保留。
+
+        需要同一模型连续推理时，用 ``with engine_session(target, step=...):`` 打开会话，
+        块内的 call_engine 自动复用已载模型，退出时 unload。
+        """
         async def invoke():
             if self.cancelled:
                 raise PipelineCancelled('管线已取消')

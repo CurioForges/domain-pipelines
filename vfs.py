@@ -82,19 +82,19 @@ class VPath:
         return builtins.open(f'vfs://{self.virtual_path}', mode, **kwargs)
 
     def read_text(self, encoding: str = 'utf-8') -> str:
-        with self.open('r', encoding=encoding) as handle:
+        with builtins.open(f'vfs://{self.virtual_path}', 'r', encoding=encoding) as handle:
             return handle.read()
 
     def write_text(self, text: str, encoding: str = 'utf-8') -> int:
-        with self.open('w', encoding=encoding) as handle:
+        with builtins.open(f'vfs://{self.virtual_path}', 'w', encoding=encoding) as handle:
             return handle.write(text)
 
     def read_bytes(self) -> bytes:
-        with self.open('rb') as handle:
+        with builtins.open(f'vfs://{self.virtual_path}', 'rb') as handle:
             return handle.read()
 
     def write_bytes(self, data: bytes) -> int:
-        with self.open('wb') as handle:
+        with builtins.open(f'vfs://{self.virtual_path}', 'wb') as handle:
             return handle.write(data)
 
 
