@@ -76,12 +76,6 @@ class PipelineDomain:
             raise RuntimeError('Kernel Runtime 未确认 pipelines 域 Active')
         return str(self._epoch_number(str(info.get('instance_id')), 'instance_id'))
 
-    async def _active_engine_epoch(self):
-        info = (await self.sdk.query_runtime(domain='engines')).get('domain')
-        if not info or info.get('status') != 'Active':
-            return None
-        return str(self._epoch_number(str(info.get('instance_id')), 'engine instance_id'))
-
     def _effective_registry(self):
         capabilities = self.engine_capabilities or {}
         available_languages = set(capabilities.get('translation_target_languages', []))
@@ -121,10 +115,9 @@ class PipelineDomain:
         return changed
 
     def _engine_snapshot_result(self, data):
-        if not isinstance(data, dict):
-            raise ValueError('engine capability snapshot 必须为对象')
+        """校验并应用 engines 的完整能力快照；engines 是能力真源，不做代际仲裁。"""
         owner_epoch = data.get('owner_epoch')
-        epoch = self._epoch_number(owner_epoch, 'owner_epoch')
+        self._epoch_number(owner_epoch, 'owner_epoch')
         revision = data.get('revision')
         if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
             raise ValueError('engine capability revision 必须为正整数')
@@ -134,18 +127,14 @@ class PipelineDomain:
             raise ValueError('translation_target_languages 必须是字符串数组')
         if len(set(languages)) != len(languages):
             raise ValueError('translation_target_languages 不得重复')
-        current_epoch = self._epoch_number(self.engine_owner_epoch, 'cached owner_epoch') if self.engine_owner_epoch else 0
-        if epoch < current_epoch or (epoch == current_epoch and revision < self.engine_revision):
-            return {'accepted': False, 'stale': True}
         normalized = {'translation_target_languages': sorted(languages)}
-        if epoch == current_epoch and revision == self.engine_revision:
-            if normalized != self.engine_capabilities:
-                raise ValueError('同一 engine owner_epoch/revision 不得对应不同能力')
-            return {'accepted': True, 'unchanged': True}
+        unchanged = (owner_epoch == self.engine_owner_epoch
+                     and revision == self.engine_revision
+                     and normalized == self.engine_capabilities)
         self.engine_owner_epoch = owner_epoch
         self.engine_revision = revision
         self.engine_capabilities = normalized
-        return {'accepted': True, 'unchanged': False}
+        return {'accepted': True, 'unchanged': unchanged}
 
     async def _query_engine_handlers(self):
         result = await self.sdk.query_handlers(domain='engines', include_inactive=False)
@@ -204,17 +193,11 @@ class PipelineDomain:
 
     async def engine_capability_snapshot(self, msg):
         """接收 engines 的 Durable 能力完整快照，并重算本域端到端管线声明。"""
-        # Reject delayed capability declarations from an obsolete engine generation.
-        active_epoch = await self._active_engine_epoch()
-        if active_epoch is None or msg.data.get('owner_epoch') != active_epoch:
-            return {'accepted': False, 'stale': True}
+        # engines 是能力声明真源；消费者只做协议形状校验，不按代际/revision 拒绝。
         handlers = await self._query_engine_handlers()
-        if await self._active_engine_epoch() != active_epoch:
-            return {'accepted': False, 'stale': True}
         result = self._engine_snapshot_result(msg.data)
-        if result.get('accepted') and not result.get('stale'):
-            await self._apply_engine_state(
-                self.engine_owner_epoch, self.engine_capabilities, handlers)
+        await self._apply_engine_state(
+            self.engine_owner_epoch, self.engine_capabilities, handlers)
         return {key: value for key, value in result.items() if key != 'registry_changed'}
 
     def _schedule_registry_push(self, name):
