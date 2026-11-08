@@ -1,6 +1,7 @@
 """管线域自己的运行上下文；传输、回执与结果释放由内核 SDK 提供。"""
 import asyncio
 import time
+from contextlib import contextmanager
 from .execution import PipelineCancelled
 from .engine_values import EngineValues
 from .execution_records import ExecutionRecords
@@ -207,6 +208,46 @@ class RunContext:
         if to_vpath(source).virtual_path != target_vp.virtual_path:
             self.unlink(source)
         return target_vp
+
+    def _engine_session_control(self, target, *, step, op, init=None, system=None, force=False):
+        """发送 load/unload 会话控制消息；会话模型由引擎域持有，不随单次 infer 卸载。"""
+        if self.cancelled and not force:
+            raise PipelineCancelled('会话控制前管线已取消')
+        async def invoke():
+            payload = {
+                'op': op, 'job_id': self.item.job_id, 'attempt': self.attempt, 'step': step,
+                'kwargs': self.values.encode({}), 'init': self.values.encode(init or {}),
+                'args': self.values.encode([]), 'collect_errors': False}
+            if system is not None:
+                payload['system'] = system
+            mid = await self.sdk.send(target, 'Durable', data=payload, timeout=30)
+            self.item.engine_message_id = mid
+            try:
+                return self.values.decode((await self.sdk.wait_result(mid))['data'])
+            finally:
+                self.sdk.forget_result(mid)
+                self.item.engine_message_id = None
+        return self.wait(invoke(), None)
+
+    def open_engine_session(self, target, *, step, init=None, system=None):
+        """打开一个引擎会话并占用执行槽位；同来源域/引擎重复 load 会复用。"""
+        return self._engine_session_control(target, step=step, op='load', init=init, system=system)
+
+    def close_engine_session(self, target, *, step):
+        """提交 unload；即使管线已取消也尽量释放会话槽位。"""
+        return self._engine_session_control(target, step=step, op='unload', force=True)
+
+    @contextmanager
+    def engine_session(self, target, *, step, init=None, system=None):
+        """会话上下文：块内 ctx.call_engine 自动复用已载模型，退出时 unload。"""
+        self.open_engine_session(target, step=step, init=init, system=system)
+        try:
+            yield self
+        finally:
+            try:
+                self.close_engine_session(target, step=step)
+            except Exception as exc:  # noqa: BLE001 — 清理失败不能覆盖块内业务结果
+                self.sdk.logger.warn(f'引擎会话卸载失败 {target}: {exc}', layer='PIPELINE')
 
     def call_engine(self, target, *, step, kwargs=None, init=None, args=None, batch=None, parallel=False, collect_errors=False, timeout=None):
         """调用引擎。batch 非空即批量模式：并发宽度由引擎按显存声明与硬件决定，parallel 仅为兼容旧调用点保留。"""

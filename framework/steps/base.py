@@ -36,6 +36,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -136,6 +137,12 @@ class StepContext:
     def sdk(self):
         """步骤使用的域 SDK：与 RunContext 同一个实例，日志/引擎调用都从这里走。"""
         return self._task_ctx.sdk
+
+    @contextmanager
+    def engine_session(self,target,*,step,init=None,system=None):
+        """会话上下文：块内引擎调用复用同一个已载模型，退出时释放。"""
+        with self._task_ctx.engine_session(target,step=step,init=init,system=system):
+            yield
 
     def call_engine(self,target,*,step,kwargs=None,init=None,args=None,batch=None,parallel=False,collect_errors=False,timeout=None):
         """通过管线域自己的 SDK 连接调用引擎处理器。"""
