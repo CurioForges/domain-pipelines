@@ -2,6 +2,7 @@
 import base64
 import inspect
 import math
+import os
 from pathlib import Path
 
 
@@ -44,4 +45,10 @@ def unpack(value):
 
 
 def step_source(step):
-    return inspect.getsource(type(step)).replace('\r\n', '\n')
+    try:
+        return inspect.getsource(type(step)).replace('\r\n', '\n')
+    except (OSError, TypeError):
+        # 原生/冻结产物没有源码文件；用稳定身份 + 发布构建号兜底。
+        # Launcher 应设置 ATELIER_BUILD_ID（每次发布变化），以便检查点自然失效。
+        build = os.environ.get('ATELIER_BUILD_ID', 'frozen')
+        return f'{type(step).__module__}.{type(step).__qualname__}@{build}'
