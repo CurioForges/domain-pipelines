@@ -72,19 +72,17 @@ def _load_plugin(manifest_path, found, root):
     found[name] = (declaration, module.run)
 
 
-def _external_plugins():
+def _external_plugins(found):
     root = _plugin_root()
     if root is None:
-        return {}
+        return
     if not root.is_dir():
         raise RuntimeError(f'管线插件目录不存在: {root}')
-    found = {}
     for manifest in sorted(root.glob('*/manifest.json')):
         _load_plugin(manifest, found, root)
-    return found
 
 
 def discover():
     found = _source_plugins()
-    found.update(_external_plugins())
+    _external_plugins(found)
     return found
