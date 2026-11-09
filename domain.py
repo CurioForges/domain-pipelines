@@ -216,6 +216,19 @@ class PipelineDomain:
                   'pipelines': copy.deepcopy(self.registry)}, timeout=10,
         ))['data']
 
+    async def _request_engine_capabilities(self):
+        """主动触发 engines 的完整能力快照，避免启动广播早于本域就绪的竞态。"""
+        try:
+            await self.sdk.request(
+                'engines.consumer_ready', 'Durable',
+                data={'consumer_epoch': str(self.owner_epoch)}, timeout=10,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - 引擎稍后上线时观察事件会重试
+            self.sdk.logger.warn(f'请求 engines 能力快照失败，等待重试: {error}',
+                                  layer='PIPELINES', component='Registry')
+
     async def _push_registry_to_available(self):
         handlers = await self.sdk.query_handlers()
         consumers = {item['target'].split('.', 1)[0] for item in handlers.get('handlers', [])
@@ -320,6 +333,10 @@ class PipelineDomain:
         await self.records.recover(self.owner_epoch)
         await self._apply_engine_state(None, None, set())
         self.ready = True
+        # engines 的启动广播可能早于本域就绪；主动请它补发一次能力快照。
+        # 先置 ready，快照处理器才能把新的端到端声明推给消费者。
+        await self._request_engine_capabilities()
+        self._refresh_registry()
         # 消费者只负责接收：它们重启后不会来问，这里监听域状态事件补推一次。
         try:
             await self.sdk.subscribe_observer()
@@ -341,6 +358,10 @@ class PipelineDomain:
         engines = next((item for item in domains if item.get('domain_id') == 'engines'), None)
         if engines is not None and str(engines.get('status', '')).lower() != 'active':
             task = asyncio.create_task(self._drop_engine_state(), name='pipeline-engine-offline')
+            self.background_tasks.add(task)
+            task.add_done_callback(self.background_tasks.discard)
+        elif engines is not None:
+            task = asyncio.create_task(self._request_engine_capabilities(), name='pipeline-engine-capabilities')
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)
 
