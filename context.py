@@ -184,7 +184,8 @@ class RunContext:
         """任务级临时目录（域根之外，C4 允许的 temp）；用于只认原生目录的第三方库。"""
         import os
         from pathlib import Path
-        project_root = Path(os.environ.get('ATELIER_PROJECT_ROOT') or 'data').resolve()
+        root = Path(os.environ.get('ATELIER_ROOT') or Path.cwd()).resolve()
+        project_root = root / 'data'
         path = project_root / '.work' / self.item.job_id / str(name).strip('/')
         path.mkdir(parents=True, exist_ok=True)
         return path

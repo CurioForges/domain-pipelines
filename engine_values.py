@@ -1,12 +1,15 @@
 """引擎消息的数组文件契约；只读引擎产物，只写本管线域产物。"""
+import os
 from pathlib import Path
 from uuid import uuid4
 
 
 class EngineValues:
     def __init__(self):
-        self.inputs = (Path.cwd() / 'data/pipelines-artifacts').resolve()
-        self.outputs = (Path.cwd() / 'data/engine-artifacts').resolve()
+        root = Path(os.environ.get('ATELIER_ROOT') or Path.cwd()).resolve()
+        data = root / 'data'
+        self.inputs = (data / 'pipelines-artifacts').resolve()
+        self.outputs = (data / 'engine-artifacts').resolve()
 
     def encode(self, value):
         import numpy as np

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-PROJECT_ROOT_ENV = 'ATELIER_PROJECT_ROOT'
+
 
 #: 需要进入存储枢纽的交付物字段（与 orchestrator 的 outputs 键一致）。
 ARTIFACT_FIELDS = (
@@ -50,9 +50,13 @@ _HEX_NAME = __import__('re').compile(r'^[0-9a-f]{32}$')
 _enabled = False
 
 
+def runtime_root() -> Path:
+    raw = os.environ.get('ATELIER_ROOT', '').strip()
+    return Path(raw).expanduser().resolve() if raw else Path.cwd()
+
+
 def project_root() -> Path:
-    """内核启动配置里的 project_root；未注入环境变量时按变体约定取 ``./data``。"""
-    return Path(os.environ.get(PROJECT_ROOT_ENV) or 'data').resolve()
+    return runtime_root() / 'data'
 
 
 def domain_root() -> Path:

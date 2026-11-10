@@ -33,8 +33,8 @@ def _source_plugins():
 
 
 def _plugin_root():
-    raw = os.environ.get('ATELIER_PIPELINE_PLUGIN_DIR', '').strip()
-    return Path(raw).expanduser().resolve() if raw else None
+    raw = os.environ.get('ATELIER_ROOT', '').strip()
+    return (Path(raw).expanduser().resolve() / 'pipeline-plugins') if raw else None
 
 
 def _load_plugin(manifest_path, found, root):
