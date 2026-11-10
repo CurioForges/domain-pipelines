@@ -217,17 +217,32 @@ class PipelineDomain:
         ))['data']
 
     async def _request_engine_capabilities(self):
-        """主动触发 engines 的完整能力快照，避免启动广播早于本域就绪的竞态。"""
+        """只有 engines 已 Active 时才请求能力快照；避免向未就绪域盲发。"""
+        try:
+            info = await self.sdk.query_runtime(domain='engines')
+            engine = info.get('domain') if isinstance(info, dict) else None
+            if not engine or str(engine.get('status', '')).lower() != 'active':
+                self.sdk.logger.debug('engines 尚未 Active，等待域状态事件后重试',
+                                       layer='PIPELINES', component='Registry')
+                return False
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - 查询失败不阻塞本域启动
+            self.sdk.logger.debug(f'查询 engines 运行态失败，等待重试: {error}',
+                                  layer='PIPELINES', component='Registry')
+            return False
         try:
             await self.sdk.request(
                 'engines.consumer_ready', 'Durable',
                 data={'consumer_epoch': str(self.owner_epoch)}, timeout=10,
             )
+            return True
         except asyncio.CancelledError:
             raise
         except Exception as error:  # noqa: BLE001 - 引擎稍后上线时观察事件会重试
             self.sdk.logger.warn(f'请求 engines 能力快照失败，等待重试: {error}',
                                   layer='PIPELINES', component='Registry')
+            return False
 
     async def _push_registry_to_available(self):
         handlers = await self.sdk.query_handlers()
@@ -360,7 +375,7 @@ class PipelineDomain:
             task = asyncio.create_task(self._drop_engine_state(), name='pipeline-engine-offline')
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)
-        elif engines is not None:
+        elif engines is not None and (self.engine_capabilities is None or self.registry is None):
             task = asyncio.create_task(self._request_engine_capabilities(), name='pipeline-engine-capabilities')
             self.background_tasks.add(task)
             task.add_done_callback(self.background_tasks.discard)
