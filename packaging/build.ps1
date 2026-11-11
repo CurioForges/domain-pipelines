@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Build one Python domain as a Nuitka standalone directory.
 
@@ -72,10 +72,19 @@ $spec = switch ($Domain) {
         @{
             Filename = 'atelier-pipelines-host.exe'
             Entry = "import asyncio`nfrom domains.pipelines.domain import main`n`nif __name__ == '__main__':`n    asyncio.run(main())`n"
+            # zoneinfo is not reachable by static analysis from this entry: the
+            # plugin packages import pydantic lazily at runtime, and when the host
+            # runs with ATELIER_ROOT set it imports pydantic from
+            # `<root>/runtime-site-packages`, whose `from zoneinfo import ZoneInfo`
+            # then fails because this host never bundled the module (v0.1.5 crash
+            # loop: "ModuleNotFoundError: No module named 'zoneinfo'").
             Include = @(
                 '--include-package=domains.pipelines',
                 '--include-package=atelier_sdk',
                 '--nofollow-import-to=domains.pipelines.definitions',
+                '--include-package=zoneinfo',
+                '--include-module=_zoneinfo',
+                '--include-package=tzdata',
                 '--include-module=pydoc',
                 '--include-module=aifc',
                 '--include-module=audioop',
