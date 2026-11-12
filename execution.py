@@ -108,7 +108,7 @@ class SerialExecutor:
             finally:
                 try:
                     if context is not None:
-                        context.finish('completed' if outcome == 'succeeded' else outcome)
+                        context.finish('completed' if outcome == 'succeeded' else outcome, error)
                 finally:
                     self.current.pop(job_id, None)
 

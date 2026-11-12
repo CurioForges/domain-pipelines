@@ -98,17 +98,21 @@ class RunContext:
     def update(self, *, progress, message=''):
         self.wait(report_progress(self.sdk,self.item,self.attempt,progress,message),30)
 
-    def finish(self, state):
+    def finish(self, state, error: str = ''):
         message = {
             'completed': '管线已完成',
             'failed': '管线失败',
             'cancelled': '管线已取消',
         }[state]
+        detail = str(error or '').strip()
+        text = f'{message}: {detail}' if (state == 'failed' and detail) else message
+        text = text[:800]
         phase = {'completed': 'finish', 'failed': 'fail', 'cancelled': 'cancel'}[state]
-        self.sdk.logger.info(message, component=self.item.pipeline,
-                             phase=f'call:{phase}:{self.item.message_id}')
+        log = self.sdk.logger.error if state == 'failed' else self.sdk.logger.info
+        log(text, component=self.item.pipeline,
+            phase=f'call:{phase}:{self.item.message_id}')
         self.sdk.logger.info(
-            message,
+            text,
             ephemeral=True,
             layer='PIPELINE',
             component=self.item.pipeline,
