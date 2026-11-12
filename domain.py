@@ -16,6 +16,10 @@ from .framework.checkpoint import clear_checkpoint
 class PipelineDomain:
     def __init__(self):
         self.sdk = AtelierDomain('pipelines')
+        # vfs:// 拦截必须在**导入任何插件模块之前**打开：插件是 Cython 编译的，模块在导入时
+        # 就把 builtins.open 缓存成模块级变量，之后再 patch 对已导入的模块无效（见 runner.py 注释）。
+        from . import artifacts
+        artifacts.enable(self.sdk)
         self.pipelines = discover()
         self.executor = SerialExecutor()
         self.records = ExecutionRecords(self.sdk)
