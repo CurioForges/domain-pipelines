@@ -8,14 +8,16 @@ import unittest
 
 class RegistrationInvariantTests(unittest.TestCase):
     def test_registration_decisions_match_reviewed_baseline(self):
-        fixture = json.loads((Path(__file__).parent/'fixtures/registration.json').read_text())
-        domain = ast.parse((Path(__file__).parents[1]/'domain.py').read_text())
+        # 显式 UTF-8：中文 Windows 的默认编码是 GBK，不指定会直接读不动源码（测试形同虚设）。
+        fixture = json.loads((Path(__file__).parent/'fixtures/registration.json').read_text(encoding='utf-8'))
+        domain = ast.parse((Path(__file__).parents[1]/'domain.py').read_text(encoding='utf-8'))
         functions = {n.name: ast.dump(n, include_attributes=False) for n in ast.walk(domain)
                      if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
         for name, digest in fixture['methods'].items():
+            self.assertIn(name, functions, f'{name} 已不存在，请同步更新基线')
             self.assertEqual(hashlib.sha256(functions[name].encode()).hexdigest(),digest,name)
         root = Path(__file__).parents[1]
-        context = ast.parse((root/'context.py').read_text())
+        context = ast.parse((root/'context.py').read_text(encoding='utf-8'))
         call_engine = next(n for n in ast.walk(context) if isinstance(n,ast.FunctionDef) and n.name=='call_engine')
         self.assertEqual(hashlib.sha256(ast.dump(call_engine,include_attributes=False).encode()).hexdigest(),
                          fixture['engine_call_ast_sha256'])

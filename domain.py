@@ -90,7 +90,6 @@ class PipelineDomain:
             if not required.issubset(available_handlers):
                 continue
             item = copy.deepcopy(declaration)
-            item.pop('required_engines', None)
             missing_required_option = False
             for field in item.get('create_spec', []):
                 if field.get('name') == 'target_lang' and isinstance(field.get('options'), list):
@@ -210,6 +209,23 @@ class PipelineDomain:
         task.add_done_callback(self.background_tasks.discard)
         return task
 
+    def _engine_requirements(self):
+        """按声明汇总"哪条管线要哪些处理器"，与处理器当前是否就绪无关。
+
+        供给方（引擎域）要靠它在环境全空时也能算出该建哪些环境；如果按可用处理器
+        过滤后的注册表来算，就会死锁：没环境→没处理器→管线被过滤→需求为空→不建环境。
+        """
+        by_pipeline = {}
+        for name, (declaration, _) in self.pipelines.items():
+            required = declaration.get('required_engines')
+            if isinstance(required, (list, tuple)):
+                handlers = list(dict.fromkeys(
+                    item for item in required if isinstance(item, str) and item))
+                if handlers:
+                    by_pipeline[name] = handlers
+        engines = sorted({handler for handlers in by_pipeline.values() for handler in handlers})
+        return {'engines': engines, 'pipelines': by_pipeline}
+
     async def _push_snapshot(self, target_domain):
         await self._sync_owner_epoch()
         if self.registry is None or self.owner_epoch is None:
@@ -217,7 +233,8 @@ class PipelineDomain:
         return (await self.sdk.request(
             f'{target_domain}.pipeline_registry_update', 'Durable',
             data={'owner_epoch': self.owner_epoch, 'revision': self.revision,
-                  'pipelines': copy.deepcopy(self.registry)}, timeout=10,
+                  'pipelines': copy.deepcopy(self.registry),
+                  'engine_requirements': self._engine_requirements()}, timeout=10,
         ))['data']
 
     async def _request_engine_capabilities(self):
@@ -288,6 +305,7 @@ class PipelineDomain:
             'pipelines': copy.deepcopy(self.registry or []),
             'owner_epoch': self.owner_epoch,
             'revision': self.revision if self.registry is not None else 0,
+            'engine_requirements': self._engine_requirements(),
         }
 
     async def validate(self, msg):

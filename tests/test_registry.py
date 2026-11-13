@@ -117,6 +117,35 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['accepted'])
         self.assertEqual(domain.sdk.calls[-1][0],'engines.pipeline_registry_update')
 
+    async def test_snapshot_carries_engine_requirements(self):
+        domain = self.make_domain()
+        domain.ready = True
+        domain.engine_handlers = {'TranslationEngine'}
+        domain.registry = domain._effective_registry()
+        await domain.consumer_ready(SimpleNamespace(source_domain='engines', data={'consumer_epoch': '9'}))
+        data = domain.sdk.calls[-1][2]['data']
+        self.assertEqual(data['engine_requirements'], {
+            'engines': ['TranslationEngine'],
+            'pipelines': {'video_translate': ['TranslationEngine']}})
+
+    async def test_requirements_survive_filtered_registry(self):
+        """环境还没建时管线会被过滤，但需求必须照旧上报，否则供给链路死锁。"""
+        domain = self.make_domain()
+        domain.ready = True
+        domain.engine_handlers = set()
+        domain.registry = []
+        await domain.consumer_ready(SimpleNamespace(source_domain='engines', data={'consumer_epoch': '9'}))
+        data = domain.sdk.calls[-1][2]['data']
+        self.assertEqual(data['pipelines'], [])
+        self.assertEqual(data['engine_requirements']['engines'], ['TranslationEngine'])
+
+    async def test_registry_keeps_declared_requirements_for_consumers(self):
+        domain = self.make_domain()
+        await domain.engine_capability_snapshot(SimpleNamespace(source_domain='engines', data={
+            'owner_epoch': '3', 'revision': 1,
+            'capabilities': {'translation_target_languages': ['zh']}}))
+        self.assertEqual(domain.registry[0]['required_engines'], ['TranslationEngine'])
+
     async def test_engine_offline_revokes_only_pipeline_route_and_keeps_domain_ready(self):
         domain = self.make_domain()
         domain.ready = True
