@@ -12,7 +12,7 @@
   "files": {
     "discovery.py": "28a06b0ea30616c46ff0beef144012f3e03e8af33f56b8cda007ed5b9ef904a4",
     "definitions/video/pipeline.py": "f8c4ff9719c172fe65ebf036a3914a1c667cf1e34d19f3d6bbf090702f20c623",
-    "definitions/video/steps/s02_speaker_tracks.py": "d207cf9623e9c1d0114a69236597b6325a311546e63f14cdd121a3b2b7a3b471",
+    "definitions/video/steps/s02_speaker_tracks.py": "7404feb453946f12ae2dba02178ebfaeb66671c0dec2f05147f1c1726f35599d",
     "definitions/video/steps/s00_ingest.py": "b53438b95ac8ad7b91381d76dc170fb840aecbb9c837d8338e14079df7e6dec6",
     "definitions/video/steps/s09_subtitle.py": "5220751172f4acb96566ae4dc3405ce9f38c8af2a2a9ff31cc5f892fecdf3aa8",
     "definitions/video/steps/s08_audio.py": "3b163306e158d9a7174b58c058d8742b68e307c7cc2a12d0ba685c9575e58ccc",
