@@ -22,7 +22,7 @@
     "definitions/video/steps/__init__.py": "9a445458c5b226d8ab7c5194ddc58488ef3202c9ec7ffa1f9876bf2985406d14",
     "definitions/video/steps/s13_finalize.py": "b1b03d2237e2f0d7c8b2417a30fd8d8abb5ae5f76d69615e24a21dc4e921d0a1",
     "definitions/video/steps/s12_publish_meta.py": "4af279dbf9eedf38b4a63a0690c6c8d9c41b46f70bf9532feaba7f151d7ec4af",
-    "definitions/video/steps/s07_video.py": "529bce421cb72f8902cde99a650e95f96ac274ac7ded3d3c18e061a303f3b32b",
+    "definitions/video/steps/s07_video.py": "8abf2d3f4cf901bb44ab3cedd0b3ec68a22234fac5481b46a37c5624e74055c4",
     "definitions/video/steps/s04_translation.py": "834f249b57b2f271c1c04fbb110e20fc8f7ce7cf5e96ac0aa928deb6a7c06233",
     "definitions/video/steps/s06_alignment.py": "091cb2c2f049c2010ad48983955c8242f160ff6cff6ae726cd6b7afb822a211b",
     "definitions/video/steps/s10_mux.py": "7b43e2c8ecb751f34d55289db3f90ef45c8c7721f2fa1872ad7f227385a7c32e",
