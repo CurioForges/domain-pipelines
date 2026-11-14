@@ -1,4 +1,4 @@
 [submodule "video"]
 	path = definitions/video
-	url = https://github.com/NomadAnget/atelier-pipeline-video.git
+	url = https://atelier.hurcaguari.top/Atelier/atelier-pipeline-video.git
 	branch = reel-solo-kernel
