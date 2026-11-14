@@ -152,7 +152,7 @@ $script:NoFollowMore = @(
     '--nofollow-import-to=typing_extensions',
     '--nofollow-import-to=typing_inspection',
     '--nofollow-import-to=annotated_types',
-    '--nofollow-import-to=click',
+    '--nofollow-import-to=click'
 )
 
 $nuitkaArgs = @(
