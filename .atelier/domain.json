@@ -1,4 +1,5 @@
 {
     "asset_prefix":  "AtelierPipelines",
-    "domain":  "pipelines"
+    "domain":  "pipelines",
+    "kind":  "domain"
 }
