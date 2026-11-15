@@ -50,8 +50,12 @@ def _load_plugin(manifest_path, found, root):
     if not isinstance(filename, str) or not filename:
         raise ValueError(f'{manifest_path}: 缺少插件文件')
     path = (manifest_path.parent / filename).resolve()
-    if not path.is_relative_to(root) or path.suffix.lower() not in ('.pyd', '.so'):
-        raise ValueError(f'{manifest_path}: 插件文件必须位于插件根内且为 .pyd/.so')
+    # 允许的发布形态：
+    #   .pyd/.so —— Cython 原生扩展（纯机器码，体积大、绑 MSVC 与 CPython ABI）
+    #   .pyc     —— 纯字节码（无源码、无编译器，绑 CPython 小版本，体积小一个量级）
+    # 两者对装载方完全等价：都要求导出 PLUGIN_ABI / DEFINITION / run。
+    if not path.is_relative_to(root) or path.suffix.lower() not in ('.pyd', '.so', '.pyc'):
+        raise ValueError(f'{manifest_path}: 插件文件必须位于插件根内且为 .pyd/.so/.pyc')
     module_name = manifest.get('module') or f'atelier_pipeline_{name}'
     if not isinstance(module_name, str) or not module_name.isidentifier():
         raise ValueError(f'{manifest_path}: 非法模块名')
