@@ -64,14 +64,14 @@ $spec = switch ($Domain) {
     'scheduler' {
         @{
             Filename = 'atelier-scheduler.exe'
-            Entry = "import asyncio`nfrom domains.scheduler.domain import main`n`nif __name__ == '__main__':`n    asyncio.run(main())`n"
+            Entry = "import asyncio`nimport os`nimport sys`n_root = os.environ.get('ATELIER_ROOT', '').strip()`nif _root:`n    sys.path.insert(0, os.path.join(_root, 'runtime-site-packages'))`nfrom domains.scheduler.domain import main`n`nif __name__ == '__main__':`n    asyncio.run(main())`n"
             Include = @('--include-package=domains.scheduler', '--include-package=atelier_sdk')
         }
     }
     'pipelines' {
         @{
             Filename = 'atelier-pipelines-host.exe'
-            Entry = "import asyncio`nfrom domains.pipelines.domain import main`n`nif __name__ == '__main__':`n    asyncio.run(main())`n"
+            Entry = "import asyncio`nimport os`nimport sys`n_root = os.environ.get('ATELIER_ROOT', '').strip()`nif _root:`n    sys.path.insert(0, os.path.join(_root, 'runtime-site-packages'))`nfrom domains.pipelines.domain import main`n`nif __name__ == '__main__':`n    asyncio.run(main())`n"
             # zoneinfo is not reachable by static analysis from this entry: the
             # plugin packages import pydantic lazily at runtime, and when the host
             # runs with ATELIER_ROOT set it imports pydantic from
@@ -163,6 +163,7 @@ $nuitkaArgs = @(
     "--output-dir=$OutDir",
     "--output-filename=$($spec.Filename)",
     '--windows-console-mode=force',
+    '--no-deployment-flag=excluded-module-usage',
     '--remove-output'
 ) + $spec.Include + $script:NoFollowMore + @($entry)
 
