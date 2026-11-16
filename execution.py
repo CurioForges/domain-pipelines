@@ -90,6 +90,18 @@ class SerialExecutor:
                 except Exception as exc:
                     outcome = 'cancelled' if item.cancel.is_set() else 'failed'
                     error, result = str(exc)[:2000], {}
+                    # 上层只拿到 str(exc)。像 "'NoneType' object has no attribute 'endswith'"
+                    # 这种报错，光看这一句定位不到行（栈多半落在第三方库里）。栈尾单独记一条
+                    # ERROR 日志：用户看到的消息保持简短，排障时能看到真实位置。
+                    try:
+                        import traceback as _traceback
+                        frames = _traceback.format_exc().strip().splitlines()
+                        if context is not None and frames:
+                            context.sdk.logger.error(
+                                ('管线异常栈 job=%s:\n%s' % (job_id, '\n'.join(frames[-14:])))[:4000],
+                                layer='PIPELINE')
+                    except Exception:  # noqa: BLE001 - 诊断日志失败不能掩盖业务异常
+                        pass
                 finally:
                     if admitted:
                         item.status = outcome
