@@ -1,8 +1,8 @@
 """统一管线宿主：自动注册真实声明，全域串行执行。"""
 import asyncio
 import copy
-import importlib
 import logging
+import sys
 from atelier_sdk import AtelierDomain
 from .context import RunContext
 from .discovery import discover
@@ -41,10 +41,11 @@ class PipelineDomain:
         self.background_tasks = set()
         for name, contract in CONTRACTS.items():
             self.sdk.handler(name, contract)(getattr(self, name))
-        for name, (_, run) in self.pipelines.items():
-            self.register(name, run)
-            setup=getattr(importlib.import_module(run.__module__),'register_handlers',None)
-            if setup is not None:setup(self.sdk)
+        for name, (_, module) in self.pipelines.items():
+            self.register(name, module.run)
+            setup = getattr(module, 'register_handlers', None)
+            if setup is not None:
+                setup(self.sdk)
 
     def register(self, name, run):
         async def execute(msg):
@@ -304,9 +305,11 @@ class PipelineDomain:
 
     async def validate(self, msg):
         """使用本域实际管线的参数规则进行规范化，不在 SDK 中增加业务门槛。"""
-        _, run = self.pipelines[msg.data['pipeline']]
-        module = importlib.import_module(run.__module__)
+        _, module = self.pipelines[msg.data['pipeline']]
         fn = getattr(module, 'validate_params', None)
+        if fn is None:
+            # Older plugin entries leave validation on the already loaded run module.
+            fn = getattr(sys.modules.get(module.run.__module__), 'validate_params', None)
         params = dict(msg.data.get('params') or {})
         return {'params': await asyncio.to_thread(fn, params) if fn else params}
 
