@@ -9,6 +9,7 @@ from atelier_sdk import AtelierDomain
 from domains.pipelines.domain import PipelineDomain
 from domains.pipelines.execution import SerialExecutor
 from domains.pipelines.execution_records import ExecutionRecords
+from domains.pipelines.handler_contracts import CONTRACTS, contract, execution_contract
 from domains.pipelines.framework import PipelineStep, StepExecutor, StepDataStore
 from domains.scheduler.impl.service import JobSchedulerService
 
@@ -35,7 +36,7 @@ class ProbeThird(PipelineStep):
         CALLS.append('third')
         if PHASE == 1:
             owner = ctx._task_ctx
-            rows = owner.wait(owner.sdk.storage_query_async(category='pipelines_job_checkpoints',
+            rows = owner.wait(owner.sdk.storage_query(category='pipelines_job_checkpoints',
                 filter={'job_id': 'probe-job'}))['items']
             (ROOT / 'result-1.json').write_text(json.dumps({
                 'before_count':len(rows),'before_steps':len(rows[0]['data']['steps']),
@@ -67,18 +68,22 @@ async def main():
         domain.cleaning = set()
         domain.registered_pipeline_handlers = {'probe_video'}
         domain.owner_epoch = None
-        sdk.handler('probe_video')(domain.register('probe_video', run_probe))
-        sdk.handler('inspect')(domain.inspect)
-        sdk.handler('cleanup')(domain.cleanup)
-        sdk.handler('ping')(lambda msg: {'ready': domain.ready})
+        sdk.handler('probe_video', execution_contract('probe_video', {}))(domain.register('probe_video', run_probe))
+        sdk.handler('inspect', CONTRACTS['inspect'])(domain.inspect)
+        sdk.handler('cleanup', CONTRACTS['cleanup'])(domain.cleanup)
+        sdk.handler('ping', contract('Report checkpoint test probe readiness', 'Ephemeral',
+            {'const': {}}, {'type': 'object', 'required': ['ready'], 'properties': {'ready': {'type': 'boolean'}}},
+            {}, {'ready': True}))(lambda msg: {'ready': domain.ready})
         async def start():
-            domain.owner_epoch = str((await sdk.runtime.get_domain('pipelines'))['instance_id'])
+            domain.owner_epoch = str((await sdk.query_runtime(domain='pipelines'))['domain']['instance_id'])
             await domain.records.recover(domain.owner_epoch)
             domain.ready = True
     else:
+        sdk.handler('ping', contract('Report scheduler fixture transport readiness', 'Ephemeral',
+            {'const': {}}, {'const': {'ready': True}}, {}, {'ready': True}))(lambda msg: {'ready': True})
         async def start():
             for _ in range(200):
-                found = await sdk.query_handlers_async(target='pipelines.probe_video')
+                found = await sdk.query_handlers(target='pipelines.probe_video')
                 if found.get('handlers'):
                     ready = (await sdk.request('pipelines.ping', 'Ephemeral', data={}))['data']
                     if ready['ready']:
@@ -86,19 +91,19 @@ async def main():
                 await asyncio.sleep(.05)
             else:
                 raise RuntimeError('integration fixture handlers unavailable')
-            await sdk.storage_insert_async('probe-job', 'scheduler_jobs', {
+            await sdk.storage_insert('probe-job', 'scheduler_jobs', {
                 'job_id':'probe-job','id':'probe-job','status':'running','task_type':'probe_video',
                 'pipeline_params':{},'checkpoint_cleanup_pending':None}, upsert=True)
             scheduler = JobSchedulerService(sdk, {}, None)
             outcome = await scheduler._execute_pipeline({'job_id':'probe-job',
                 'task_type':'probe_video','pipeline_params':{}})
-            before = await sdk.storage_query_async(domain='pipelines',category='pipelines_job_checkpoints',
+            before = await sdk.storage_query(domain='pipelines',category='pipelines_job_checkpoints',
                 filter={'job_id':'probe-job'})
             await scheduler.on_job_finished(outcome)
-            after = await sdk.storage_query_async(domain='pipelines',category='pipelines_job_checkpoints',
+            after = await sdk.storage_query(domain='pipelines',category='pipelines_job_checkpoints',
                 filter={'job_id':'probe-job'})
             job = await scheduler.get_job('probe-job')
-            audit = await sdk.storage_query_async(domain='pipelines',category='pipelines_execution_runs',
+            audit = await sdk.storage_query(domain='pipelines',category='pipelines_execution_runs',
                 filter={'job_id':'probe-job'})
             report = {'outcome':outcome,'before_count':len(before['items']),
                       'before_steps':len(before['items'][0]['data']['steps']),
