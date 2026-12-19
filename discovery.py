@@ -28,7 +28,7 @@ def _source_plugins():
             raise ValueError(f'重复管线处理器: {name}')
         if not callable(getattr(module, 'run', None)):
             raise TypeError(f'管线 {name} 缺少真实 run 函数')
-        found[name] = (declaration, module.run)
+        found[name] = (declaration, module)
     return found
 
 
@@ -73,7 +73,7 @@ def _load_plugin(manifest_path, found, root):
         raise TypeError(f'{path}: 缺失真实 run 函数')
     if name in found:
         raise ValueError(f'重复管线处理器: {name}')
-    found[name] = (declaration, module.run)
+    found[name] = (declaration, module)
 
 
 def _external_plugins(found):

@@ -1,8 +1,8 @@
 """统一管线宿主：自动注册真实声明，全域串行执行。"""
 import asyncio
 import copy
-import importlib
 import logging
+import sys
 from atelier_sdk import AtelierDomain
 from .context import RunContext
 from .discovery import discover
@@ -10,6 +10,7 @@ from .execution import SerialExecutor
 from .execution_records import ExecutionRecords
 from .checkpoint_views import checkpoint_summaries
 from .framework.checkpoint import clear_checkpoint
+from .handler_contracts import CONTRACTS, execution_contract
 
 
 
@@ -38,14 +39,13 @@ class PipelineDomain:
         self.pipeline_handlers = {}
         self.handler_update_lock = asyncio.Lock()
         self.background_tasks = set()
-        for name in ('ping', 'describe', 'consumer_ready', 'engine_capability_snapshot',
-                     'inspect', 'cancel', 'validate','cleanup'):
-            self.sdk.handler(name)(getattr(self, name))
-        for name, (_, run) in self.pipelines.items():
-            self.register(name, run)
-            setup=getattr(importlib.import_module(run.__module__),'register_handlers',None)
-            if setup is not None:setup(self.sdk)
-        self.static_handler_names = tuple(getattr(self.sdk, '_handlers', {}).keys())
+        for name, contract in CONTRACTS.items():
+            self.sdk.handler(name, contract)(getattr(self, name))
+        for name, (_, module) in self.pipelines.items():
+            self.register(name, module.run)
+            setup = getattr(module, 'register_handlers', None)
+            if setup is not None:
+                setup(self.sdk)
 
     def register(self, name, run):
         async def execute(msg):
@@ -147,41 +147,36 @@ class PipelineDomain:
 
     async def _replace_pipeline_routes(self, desired):
         desired = set(desired)
-        if desired == self.registered_pipeline_handlers:
-            return False
         async with self.handler_update_lock:
             previous = set(self.registered_pipeline_handlers)
             if desired == previous:
                 return False
-            for name in desired:
-                self.sdk.handler(name)(self.pipeline_handlers[name])
-            descriptions = getattr(self.sdk, '_descriptions', {})
-            await self.sdk.request('kernel.registry', 'UnregisterHandlers',
-                                   params={}, data={}, timeout=10)
-            handler_names = sorted(set(self.static_handler_names) | desired)
+            previous_contracts = list(self.sdk._contracts)
+            removed = previous - desired
+            for name in sorted(desired - previous):
+                declaration = self.pipelines[name][0]
+                self.sdk.handler(name, execution_contract(name, declaration))(self.pipeline_handlers[name])
+            desired_contracts = [entry for entry in self.sdk._contracts if entry["name"] not in removed]
             self.registered_pipeline_handlers = desired
             try:
-                await self.sdk.request(
-                    'kernel.registry', 'RegisterHandlers',
-                    params={'handlers': handler_names,
-                            'descriptions': {name: descriptions.get(name, '')
-                                             for name in handler_names}},
-                    data={}, timeout=10,
-                )
+                # RegisterHandlers adds or replaces named routes atomically. v0.0.8
+                # only supports unregistering the whole generation when a route is removed.
+                if removed:
+                    await self.sdk.request('kernel.registry', 'UnregisterHandlers', timeout=10)
+                await self.sdk.request('kernel.registry', 'RegisterHandlers',
+                                       params={'handlers': desired_contracts}, timeout=10)
             except Exception:
                 self.registered_pipeline_handlers = previous
-                restore_names = sorted(set(self.static_handler_names) | previous)
-                await self.sdk.request(
-                    'kernel.registry', 'RegisterHandlers',
-                    params={'handlers': restore_names,
-                            'descriptions': {name: descriptions.get(name, '')
-                                             for name in restore_names}},
-                    data={}, timeout=10,
-                )
+                self.sdk._contracts[:] = previous_contracts
+                for name in desired - previous:
+                    self.sdk._handlers.pop(name, None)
+                if removed:
+                    await self.sdk.request('kernel.registry', 'RegisterHandlers',
+                                           params={'handlers': previous_contracts}, timeout=10)
                 raise
-            for name in previous - desired:
+            self.sdk._contracts[:] = desired_contracts
+            for name in removed:
                 self.sdk._handlers.pop(name, None)
-                self.sdk._descriptions.pop(name, None)
             return True
 
     async def _apply_engine_state(self, owner_epoch, capabilities, handlers):
@@ -310,9 +305,11 @@ class PipelineDomain:
 
     async def validate(self, msg):
         """使用本域实际管线的参数规则进行规范化，不在 SDK 中增加业务门槛。"""
-        _, run = self.pipelines[msg.data['pipeline']]
-        module = importlib.import_module(run.__module__)
+        _, module = self.pipelines[msg.data['pipeline']]
         fn = getattr(module, 'validate_params', None)
+        if fn is None:
+            # Older plugin entries leave validation on the already loaded run module.
+            fn = getattr(sys.modules.get(module.run.__module__), 'validate_params', None)
         params = dict(msg.data.get('params') or {})
         return {'params': await asyncio.to_thread(fn, params) if fn else params}
 

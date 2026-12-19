@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from domains.pipelines.domain import PipelineDomain
+from domains.pipelines.handler_contracts import CONTRACTS
 
 
 def _pipeline(options=None):
@@ -16,15 +17,14 @@ class _SDK:
     def __init__(self):
         self.calls = []
         self._handlers = {'ping': lambda msg: None}
-        self._handler_docs = {}
-        self._descriptions = {}
+        self._contracts = [{**CONTRACTS["ping"], "name":"ping"}]
         self.runtime = SimpleNamespace(get_domain=AsyncMock(return_value={'status':'Active','instance_id':3}))
         self.logger = SimpleNamespace(warning=Mock(), warn=Mock(), debug=Mock())
 
-    def handler(self,name):
+    def handler(self,name,contract):
         def register(fn):
             self._handlers[name]=fn
-            self._handler_docs[name]=fn.__doc__ or ''
+            self._contracts.append({**contract, "name":name})
             return fn
         return register
 
@@ -57,7 +57,6 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
         domain.active_pipeline_handlers = set()
         domain.registered_pipeline_handlers = set()
         domain.pipeline_handlers = {'video_translate': lambda msg: None}
-        domain.static_handler_names = ('ping',)
         domain.handler_update_lock = asyncio.Lock()
         domain.background_tasks = set()
         domain.watch_task = None
@@ -145,6 +144,24 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
             'owner_epoch': '3', 'revision': 1,
             'capabilities': {'translation_target_languages': ['zh']}}))
         self.assertEqual(domain.registry[0]['required_engines'], ['TranslationEngine'])
+
+    async def test_invalid_addition_keeps_existing_routes_and_callbacks(self):
+        domain = self.make_domain()
+        original = list(domain.sdk._contracts)
+        request = domain.sdk.request
+        async def reject_registration(target, message_type, **kwargs):
+            if message_type == 'RegisterHandlers':
+                self.assertEqual([item['name'] for item in kwargs['params']['handlers']],
+                                 ['ping', 'video_translate'])
+                raise ValueError('contract_invalid')
+            return await request(target, message_type, **kwargs)
+        domain.sdk.request = AsyncMock(side_effect=reject_registration)
+        with self.assertRaisesRegex(ValueError, 'contract_invalid'):
+            await domain._replace_pipeline_routes({'video_translate'})
+        self.assertEqual(domain.sdk._contracts, original)
+        self.assertEqual(set(domain.sdk._handlers), {'ping'})
+        self.assertEqual(domain.registered_pipeline_handlers, set())
+        domain.sdk.request.assert_awaited_once()
 
     async def test_engine_offline_revokes_only_pipeline_route_and_keeps_domain_ready(self):
         domain = self.make_domain()
