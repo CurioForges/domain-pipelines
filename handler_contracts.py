@@ -50,7 +50,7 @@ ANNOUNCEMENT = obj({"accepted": {"const": True}, "pipeline_count": COUNT,
 EXECUTION_ROW = obj({**JOB, "task_type": ID, "video_url": TEXT, "target_lang": TEXT,
                      "pipeline_params": {"type": ["object", "null"]}}, [], open_record=True)
 EXECUTION_DATA = obj({**JOB, "attempt": POSITIVE, "row": EXECUTION_ROW, "params": MAP}, ["job_id"])
-VIDEO_EXECUTION_ROW = {
+FILE_SOURCE_EXECUTION_ROW = {
     **EXECUTION_ROW,
     "properties": {**EXECUTION_ROW["properties"],
                    "source_file": obj({"owner": ID, "virtual_path": ID})},
@@ -60,9 +60,9 @@ VIDEO_EXECUTION_ROW = {
         {"required": ["source_file"], "properties": {"video_url": {"const": ""}}},
     ],
 }
-VIDEO_EXECUTION_DATA = {
+FILE_SOURCE_EXECUTION_DATA = {
     **EXECUTION_DATA, "required": ["job_id", "row"],
-    "properties": {**EXECUTION_DATA["properties"], "row": VIDEO_EXECUTION_ROW},
+    "properties": {**EXECUTION_DATA["properties"], "row": FILE_SOURCE_EXECUTION_ROW},
 }
 EXECUTION_RESULT = obj({
     **JOB, "attempt": POSITIVE, "execution_id": ID, "error": TEXT,
@@ -75,8 +75,9 @@ def execution_contract(name, declaration):
     """Describe the execution envelope and any route-specific input fields."""
     schema = EXECUTION_DATA
     source = {"video_url": "fixtures/demo.mp4"}
-    if name == "video_translate":
-        schema = VIDEO_EXECUTION_DATA
+    if any(field.get("name") == "source_file" and field.get("type") == "file"
+           for field in declaration.get("create_spec", [])):
+        schema = FILE_SOURCE_EXECUTION_DATA
         source = {"video_url": "",
                   "source_file": {"owner": "web", "virtual_path": "uploads/demo.mp4"}}
     return contract(f"执行管线 {name}，返回本次运行的终态、错误和产物。",

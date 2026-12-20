@@ -146,26 +146,32 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
             'capabilities': {'translation_target_languages': ['zh']}}))
         self.assertEqual(domain.registry[0]['required_engines'], ['TranslationEngine'])
 
-    async def test_video_route_declares_and_delegates_the_c4_source(self):
+    async def test_declared_file_source_selects_the_schema_independently_of_route_name(self):
         domain = self.make_domain()
         domain.ready = True
         domain.cleaning = set()
         domain.executor = SerialExecutor()
-        domain.pipelines['fixture'] = ({'id': 'fixture'}, object())
+        domain.pipelines['fixture'] = ({
+            'id': 'fixture',
+            'create_spec': [{'name': 'source_file', 'type': 'file',
+                             'label': '本地视频', 'required': False}],
+        }, object())
         runner = Mock(return_value={})
-        domain.register('video_translate', runner)
-        domain.register('fixture', Mock())
+        domain.register('video_translate', Mock())
+        domain.register('fixture', runner)
         await domain._replace_pipeline_routes({'video_translate', 'fixture'})
 
         messages = {entry['name']: entry['messages'][0] for entry in domain.sdk._contracts}
-        video = messages['video_translate']
-        self.assertIn('source_file', video['data_schema']['properties']['row']['properties'])
-        self.assertNotIn('source_file', messages['fixture']['data_schema']['properties']['row']['properties'])
-        payload = video['example']['data']
+        with_file = messages['fixture']
+        without_file = messages['video_translate']
+        self.assertIn('source_file', with_file['data_schema']['properties']['row']['properties'])
+        self.assertNotIn('source_file', without_file['data_schema']['properties']['row']['properties'])
+        self.assertNotIn('source_file', without_file['example']['data']['row'])
+        payload = with_file['example']['data']
         ctx = Mock(admit=AsyncMock(), started=AsyncMock(), completed=AsyncMock())
         msg = SimpleNamespace(data=payload, message_id='fixture-run', source_domain='scheduler')
         with patch('domains.pipelines.domain.RunContext', return_value=ctx):
-            result = await domain.sdk._handlers['video_translate'](msg)
+            result = await domain.sdk._handlers['fixture'](msg)
 
         self.assertEqual(result['outcome'], 'succeeded')
         sent, runner_ctx = runner.call_args.args
