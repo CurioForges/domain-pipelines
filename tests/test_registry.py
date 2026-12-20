@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from domains.pipelines.domain import PipelineDomain
+from domains.pipelines.execution import SerialExecutor
 from domains.pipelines.handler_contracts import CONTRACTS
 
 
@@ -144,6 +145,33 @@ class PipelineRegistryTests(unittest.IsolatedAsyncioTestCase):
             'owner_epoch': '3', 'revision': 1,
             'capabilities': {'translation_target_languages': ['zh']}}))
         self.assertEqual(domain.registry[0]['required_engines'], ['TranslationEngine'])
+
+    async def test_video_route_declares_and_delegates_the_c4_source(self):
+        domain = self.make_domain()
+        domain.ready = True
+        domain.cleaning = set()
+        domain.executor = SerialExecutor()
+        domain.pipelines['fixture'] = ({'id': 'fixture'}, object())
+        runner = Mock(return_value={})
+        domain.register('video_translate', runner)
+        domain.register('fixture', Mock())
+        await domain._replace_pipeline_routes({'video_translate', 'fixture'})
+
+        messages = {entry['name']: entry['messages'][0] for entry in domain.sdk._contracts}
+        video = messages['video_translate']
+        self.assertIn('source_file', video['data_schema']['properties']['row']['properties'])
+        self.assertNotIn('source_file', messages['fixture']['data_schema']['properties']['row']['properties'])
+        payload = video['example']['data']
+        ctx = Mock(admit=AsyncMock(), started=AsyncMock(), completed=AsyncMock())
+        msg = SimpleNamespace(data=payload, message_id='fixture-run', source_domain='scheduler')
+        with patch('domains.pipelines.domain.RunContext', return_value=ctx):
+            result = await domain.sdk._handlers['video_translate'](msg)
+
+        self.assertEqual(result['outcome'], 'succeeded')
+        sent, runner_ctx = runner.call_args.args
+        self.assertIs(runner_ctx, ctx)
+        self.assertIs(sent['row']['source_file'], payload['row']['source_file'])
+        self.assertEqual(sent['row']['video_url'], '')
 
     async def test_invalid_addition_keeps_existing_routes_and_callbacks(self):
         domain = self.make_domain()

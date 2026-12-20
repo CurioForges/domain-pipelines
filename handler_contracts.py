@@ -47,12 +47,23 @@ REQUIREMENTS = obj({"engines": STRINGS, "pipelines": {"type": "object", "additio
 ANNOUNCEMENT = obj({"accepted": {"const": True}, "pipeline_count": COUNT,
                     "revision": POSITIVE, "environment_plan": MAP, "unchanged": BOOL},
                    ["accepted"], open_record=True)
-EXECUTION_DATA = obj({
-    **JOB, "attempt": POSITIVE,
-    "row": obj({**JOB, "task_type": ID, "video_url": TEXT, "target_lang": TEXT,
-                "pipeline_params": {"type": ["object", "null"]}}, [], open_record=True),
-    "params": MAP,
-}, ["job_id"])
+EXECUTION_ROW = obj({**JOB, "task_type": ID, "video_url": TEXT, "target_lang": TEXT,
+                     "pipeline_params": {"type": ["object", "null"]}}, [], open_record=True)
+EXECUTION_DATA = obj({**JOB, "attempt": POSITIVE, "row": EXECUTION_ROW, "params": MAP}, ["job_id"])
+VIDEO_EXECUTION_ROW = {
+    **EXECUTION_ROW,
+    "properties": {**EXECUTION_ROW["properties"],
+                   "source_file": obj({"owner": ID, "virtual_path": ID})},
+    "oneOf": [
+        {"required": ["video_url"], "properties": {"video_url": ID},
+         "not": {"required": ["source_file"]}},
+        {"required": ["source_file"], "properties": {"video_url": {"const": ""}}},
+    ],
+}
+VIDEO_EXECUTION_DATA = {
+    **EXECUTION_DATA, "required": ["job_id", "row"],
+    "properties": {**EXECUTION_DATA["properties"], "row": VIDEO_EXECUTION_ROW},
+}
 EXECUTION_RESULT = obj({
     **JOB, "attempt": POSITIVE, "execution_id": ID, "error": TEXT,
     "outcome": {"enum": ["succeeded", "failed", "cancelled"]},
@@ -61,11 +72,17 @@ EXECUTION_RESULT = obj({
 
 
 def execution_contract(name, declaration):
-    """The executor owns the common request and final receipt for every plugin."""
+    """Describe the execution envelope and any route-specific input fields."""
+    schema = EXECUTION_DATA
+    source = {"video_url": "fixtures/demo.mp4"}
+    if name == "video_translate":
+        schema = VIDEO_EXECUTION_DATA
+        source = {"video_url": "",
+                  "source_file": {"owner": "web", "virtual_path": "uploads/demo.mp4"}}
     return contract(f"执行管线 {name}，返回本次运行的终态、错误和产物。",
-                    "Durable", EXECUTION_DATA, EXECUTION_RESULT,
+                    "Durable", schema, EXECUTION_RESULT,
                     {**JOB_EXAMPLE, "attempt": 1,
-                     "row": {**JOB_EXAMPLE, "task_type": name, "video_url": "fixtures/demo.mp4"},
+                     "row": {**JOB_EXAMPLE, "task_type": name, **source},
                      "params": declaration.get("defaults", {})},
                     {**JOB_EXAMPLE, "attempt": 1, "execution_id": "fixture-execution",
                      "outcome": "succeeded", "error": "", "result": {}})
