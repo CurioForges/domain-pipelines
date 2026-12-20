@@ -148,6 +148,10 @@ class StepContext:
         """通过管线域自己的 SDK 连接调用引擎处理器。"""
         return self._task_ctx.call_engine(target,step=step,kwargs=kwargs,init=init,args=args,batch=batch,parallel=parallel,collect_errors=collect_errors,timeout=timeout)
 
+    def call_tool(self,target,*,step,data=None,timeout=None):
+        """通过管线域自己的 SDK 连接调用 Tools 处理器，边界上自动转换 C4 文件对象。"""
+        return self._task_ctx.call_tool(target,step=step,data=data,timeout=timeout)
+
     # ── C4 文件对象（委托给 RunContext）────────────────────────────────
     def vdir(self, name: str):
         """本任务工作子目录的逻辑路径。"""
