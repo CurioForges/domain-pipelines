@@ -85,6 +85,8 @@ $spec = switch ($Domain) {
                 '--include-package=zoneinfo',
                 '--include-module=_zoneinfo',
                 '--include-package=tzdata',
+                # SciPy reaches numpy.testing through the external numerical runtime.
+                '--include-package=unittest',
                 '--include-module=pydoc',
                 '--include-module=aifc',
                 '--include-module=audioop',
