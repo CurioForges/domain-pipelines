@@ -292,3 +292,58 @@ class RunContext:
                 self.item.engine_message_id = None
             return await self.values.decode(result)
         return self.wait(invoke(), None if timeout is None else timeout + 60)
+
+    @staticmethod
+    def _tool_file_values(value):
+        """管线里的 C4 引用/VPath → Tools 域约定的 ``__atelier_file__`` 包装。"""
+        from .vfs import VPath, is_ref
+        if isinstance(value, VPath):
+            return {'__atelier_file__': value.as_ref()}
+        if is_ref(value):
+            return {'__atelier_file__': {'owner': value['owner'], 'virtual_path': value['virtual_path']}}
+        if isinstance(value, dict):
+            if isinstance(value.get('__atelier_file__'), dict):
+                return value
+            return {key: RunContext._tool_file_values(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [RunContext._tool_file_values(item) for item in value]
+        return value
+
+    @staticmethod
+    def _tool_result_values(value):
+        """Tools 返回的 C4 包装 → 管线统一使用的平面 ``{owner, virtual_path}`` 引用。"""
+        if isinstance(value, list):
+            return [RunContext._tool_result_values(item) for item in value]
+        if isinstance(value, dict):
+            wrapped = value.get('__atelier_file__')
+            if isinstance(wrapped, dict) and isinstance(wrapped.get('owner'), str) and isinstance(wrapped.get('virtual_path'), str):
+                return {'owner': wrapped['owner'], 'virtual_path': wrapped['virtual_path']}
+            return {key: RunContext._tool_result_values(item) for key, item in value.items()}
+        return value
+
+    def call_tool(self, target, *, step, data=None, timeout=None):
+        """调用 Tools 域的 Durable 处理器，并转换边界上的 C4 文件对象。
+
+        Tools 的普通文件参数使用 ``{__atelier_file__: {owner, virtual_path}}``，返回文件
+        也使用同一包装；管线内部统一使用 ``VPath``/平面引用，因此边界转换只在本方法内完成。
+        Tools 没有 ``cancel`` 处理器：已发出的工具调用不会被主动撤回，由其自身的
+        ``timeout_sec`` 约束。
+        """
+        async def invoke():
+            if self.cancelled:
+                raise PipelineCancelled('管线已取消')
+            payload = self._tool_file_values(data or {})
+            mid = await self.sdk.send(target, 'Durable', data=payload, timeout=30)
+            try:
+                result = (await self.sdk.wait_result(mid, timeout=timeout))['data']
+            except Exception as exc:
+                detail = getattr(exc, 'data', None)
+                if getattr(exc, 'status', None) == 'execution_failed' and detail:
+                    reason = (detail.get('reason') or detail.get('message') or detail.get('error')
+                              if isinstance(detail, dict) else detail)
+                    raise RuntimeError(f'{target} 执行失败: {reason}') from exc
+                raise
+            finally:
+                self.sdk.forget_result(mid)
+            return self._tool_result_values(result)
+        return self.wait(invoke(), None if timeout is None else timeout + 60)
