@@ -22,7 +22,9 @@ class RegistrationInvariantTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(ast.dump(call_engine,include_attributes=False).encode()).hexdigest(),
                          fixture['engine_call_ast_sha256'])
         for relative, digest in fixture['files'].items():
-            self.assertEqual(hashlib.sha256((root/relative).read_bytes()).hexdigest(),digest,relative)
+            # 固定源码内容，忽略 Git 在 Windows 检出时的换行转换。
+            source = (root/relative).read_bytes().replace(b'\r\n', b'\n')
+            self.assertEqual(hashlib.sha256(source).hexdigest(),digest,relative)
 
     def test_video_runner_does_not_project_inputs_for_checkpoint_reuse(self):
         root = Path(__file__).parents[1]

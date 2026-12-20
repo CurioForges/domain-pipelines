@@ -55,7 +55,7 @@ async def report_progress(sdk,item,attempt,progress,message):
 class RunContext:
     def __init__(self, sdk, item, loop, attempt, owner_epoch=None):
         self.sdk, self.item, self.loop, self.attempt = _PipelineSDK(sdk, item.message_id), item, loop, attempt
-        self.values = EngineValues()
+        self.values = EngineValues(self.sdk, item.job_id)
         self.owner_epoch = owner_epoch
         self.records = ExecutionRecords(sdk)
         self.checkpoints = CheckpointStore(sdk, item.job_id, self.wait,
@@ -221,14 +221,14 @@ class RunContext:
         async def invoke():
             payload = {
                 'op': op, 'job_id': self.item.job_id, 'attempt': self.attempt, 'step': step,
-                'kwargs': self.values.encode({}), 'init': self.values.encode(init or {}),
-                'args': self.values.encode([]), 'collect_errors': False}
+                'kwargs': {}, 'init': self.values.encode(init or {}),
+                'args': [], 'collect_errors': False}
             if system is not None:
                 payload['system'] = system
             mid = await self.sdk.send(target, 'Durable', data=payload, timeout=30)
             self.item.engine_message_id = mid
             try:
-                return self.values.decode((await self.sdk.wait_result(mid))['data'])
+                return await self.values.decode((await self.sdk.wait_result(mid))['data'])
             finally:
                 self.sdk.forget_result(mid)
                 self.item.engine_message_id = None
@@ -275,7 +275,7 @@ class RunContext:
             try:
                 if self.cancelled:
                     await self.sdk.request('engines.cancel', 'Durable', data={'call_id': mid})
-                return self.values.decode((await self.sdk.wait_result(mid, timeout=timeout))['data'])
+                result = (await self.sdk.wait_result(mid, timeout=timeout))['data']
             except Exception as exc:
                 if self.cancelled or getattr(exc, 'status', None) == 'timeout':
                     await self.sdk.request('engines.cancel', 'Durable', data={'call_id': mid})
@@ -290,4 +290,5 @@ class RunContext:
             finally:
                 self.sdk.forget_result(mid)
                 self.item.engine_message_id = None
+            return await self.values.decode(result)
         return self.wait(invoke(), None if timeout is None else timeout + 60)

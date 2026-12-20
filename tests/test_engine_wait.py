@@ -5,17 +5,18 @@ import threading
 import unittest
 from unittest.mock import AsyncMock
 from domains.pipelines.context import RunContext
+from domains.pipelines.engine_values import EngineValues
 
 class EngineWaitTests(unittest.IsolatedAsyncioTestCase):
  async def test_default_wait_has_no_execution_deadline(self):
   ctx=RunContext.__new__(RunContext)
   ctx.loop=asyncio.get_running_loop();ctx.attempt=1
   ctx.item=SimpleNamespace(job_id='fixture',cancel=threading.Event(),engine_message_id=None)
-  ctx.values=SimpleNamespace(encode=lambda x:x,decode=lambda x:x)
   admitted=asyncio.Event();release=asyncio.Event();seen=[]
   async def wait_result(mid,timeout):
    seen.append(timeout);admitted.set();await release.wait();return {'data':{'done':True}}
   ctx.sdk=SimpleNamespace(send=AsyncMock(return_value='message'),wait_result=wait_result,forget_result=lambda mid:None)
+  ctx.values=EngineValues(ctx.sdk,ctx.item.job_id)
   task=asyncio.create_task(asyncio.to_thread(ctx.call_engine,'engines.fixture',step='test'))
   await asyncio.wait_for(admitted.wait(),1)
   self.assertEqual(seen,[None]);self.assertFalse(task.done())

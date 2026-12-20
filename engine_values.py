@@ -1,54 +1,52 @@
-"""引擎消息的数组文件契约；只读引擎产物，只写本管线域产物。"""
-import os
-from pathlib import Path
+"""管线本地值与 Engines C4 消息之间的编解码。"""
 from uuid import uuid4
+
+from .vfs import VPath
 
 
 class EngineValues:
-    def __init__(self):
-        root = Path(os.environ.get('ATELIER_ROOT') or Path.cwd()).resolve()
-        data = root / 'data'
-        self.inputs = (data / 'pipelines-artifacts').resolve()
-        self.outputs = (data / 'engine-artifacts').resolve()
+    def __init__(self, sdk, job_id):
+        self.sdk = sdk
+        self.job_id = job_id
 
     def encode(self, value):
         import numpy as np
-        from .vfs import VPath
+
         if isinstance(value, VPath):
             return value.as_ref()
         if isinstance(value, np.ndarray):
-            self.inputs.mkdir(parents=True, exist_ok=True)
-            path = self.inputs / (uuid4().hex + '.npy')
-            np.save(path, value, allow_pickle=False)
-            return {'$engine_data': 'numpy', 'version': 1, 'path': str(path)}
+            path = VPath(f'jobs/{self.job_id}/engine_data/{uuid4().hex}.npy')
+            with path.open('wb') as handle:
+                np.save(handle, value, allow_pickle=False)
+            return {
+                '$engine_data': 'numpy', 'version': 1, **path.as_ref(),
+                'dtype': str(value.dtype), 'shape': list(value.shape),
+            }
         if isinstance(value, np.generic):
             return value.item()
-        if isinstance(value, Path):
-            return str(value)
         if isinstance(value, dict):
-            if '$engine_data' in value:
-                raise ValueError('不能伪造引擎数据引用')
             return {key: self.encode(item) for key, item in value.items()}
         if isinstance(value, (list, tuple)):
             return [self.encode(item) for item in value]
         return value
 
-    def decode(self, value):
+    async def decode(self, value):
         if isinstance(value, list):
-            return [self.decode(item) for item in value]
+            return [await self.decode(item) for item in value]
         if not isinstance(value, dict):
             return value
-        if '$engine_data' not in value:
-            return {key: self.decode(item) for key, item in value.items()}
-        path = Path(value['path']).resolve()
-        if value.get('version') != 1 or not path.is_relative_to(self.outputs):
-            raise ValueError('非法引擎产物引用')
-        if value['$engine_data'] == 'numpy':
+        kind = value.get('$engine_data')
+        if kind is None:
+            return {key: await self.decode(item) for key, item in value.items()}
+        # Tensor payloads can be forwarded as C4 references without loading Torch.
+        if kind not in ('numpy', 'image'):
+            return value
+        meta = await self.sdk.get_object(value['virtual_path'], value['owner'])
+        if kind == 'numpy':
             import numpy as np
-            return np.load(path, allow_pickle=False)
-        if value['$engine_data'] == 'image':
-            from PIL import Image
-            with Image.open(path) as image:
-                image.load()
-                return image.copy()
-        raise ValueError(f"管线不支持的引擎结果类型: {value['$engine_data']}")
+
+            return np.load(meta['physical_path'], allow_pickle=False)
+        from PIL import Image
+
+        with Image.open(meta['physical_path']) as image:
+            return image.copy()
